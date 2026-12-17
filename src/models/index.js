@@ -44,6 +44,7 @@ export const Brand = makeModel("Brand", {
   calendar: { type: String, required: true },
   processes: [{ type: String }],
   coverage: { type: Number, min: 1, default: 1 },
+  active: { type: Boolean, default: true },
 });
 
 export const Process = makeModel("Process", {
@@ -51,12 +52,14 @@ export const Process = makeModel("Process", {
   name: { type: String, required: true, unique: true },
   shortName: { type: String, required: true },
   color: String,
+  active: { type: Boolean, default: true },
 });
 
 export const Pod = makeModel("Pod", {
   id: { type: String, required: true, unique: true },
   name: { type: String, required: true, unique: true },
   lead: String,
+  active: { type: Boolean, default: true },
 });
 
 export const Assignment = makeModel("Assignment", {
@@ -128,6 +131,9 @@ export const SchedulingConflict = makeModel("SchedulingConflict", {
   brandId: String,
   processId: String,
   detail: String,
+  reportedBy: String,
+  reportedByName: String,
+  resolvedBy: String,
   resolved: { type: Boolean, default: false },
 });
 

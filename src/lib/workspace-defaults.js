@@ -13,6 +13,7 @@ export function createEmptyWorkspace() {
     notifications: [],
     publicHolidays: [],
     auditLogs: [],
+    schedulingConflicts: [],
     roster: {
       id: null,
       year: today.getFullYear(),

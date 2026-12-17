@@ -34,6 +34,12 @@ export default function DashboardPage() {
   const today = new Date();
   const todayLabel = new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric" }).format(today);
   const dateLabel = new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric" }).format(today).toUpperCase();
+  const dashboardDescription = user.role === "Super Admin"
+    ? "System oversight: manage brands, processes, accounts, and final leave decisions."
+    : user.role === "Operations Manager"
+      ? "Daily operations: manage employees, assignments, availability, and roster plans."
+      : `Team view: workforce and schedules for ${data.pods[0]?.name || "your pod"}.`;
+  const canGenerateRoster = ["Super Admin", "Operations Manager"].includes(user.role);
 
   async function makeRoster() {
     const now = new Date();
@@ -64,11 +70,11 @@ export default function DashboardPage() {
       <PageHeader
         eyebrow={dateLabel}
         title={`Welcome, ${user.name.split(" ")[0]}`}
-        description="Here’s what’s happening across your teams today."
-        action={<button className="button button-primary" onClick={makeRoster}><Sparkles size={16} /> Generate roster</button>}
+        description={dashboardDescription}
+        action={canGenerateRoster && <button className="button button-primary" onClick={makeRoster}><Sparkles size={16} /> Generate roster</button>}
       />
 
-      {data.pods.length === 0 && data.processes.length === 0 && <section className="panel setup-guide"><strong>Set up your workspace</strong><p>Add a pod and process first. Then create brands and employees, connect them with assignments, and generate a roster.</p><div><Link href="/assignments" className="button button-secondary">Add a pod</Link><Link href="/brands" className="button button-secondary">Add a process</Link><Link href="/employees" className="button button-secondary">Add employees</Link></div></section>}
+      {user.role === "Super Admin" && data.pods.length === 0 && data.processes.length === 0 && <section className="panel setup-guide"><strong>Set up your workspace</strong><p>Add a pod and process first. Then create brands and employees, connect them with assignments, and generate a roster.</p><div><Link href="/assignments" className="button button-secondary">Add a pod</Link><Link href="/brands" className="button button-secondary">Add a process</Link><Link href="/employees" className="button button-secondary">Add employees</Link></div></section>}
 
       <div className="metric-grid">
         <MetricCard label="Team members" value={data.employees.length} note={`${activeEmployees} active across ${data.pods.length} pods`} icon={Users} tone="blue" />

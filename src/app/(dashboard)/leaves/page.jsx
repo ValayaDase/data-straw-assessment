@@ -1,18 +1,7 @@
-"use client";
+import PageClient from "./page-client";
 
-import { useAppData } from "@/components/app-provider";
-import { Initials, PageHeader, StatusBadge } from "@/components/ui/page-header";
+export const instant = false;
 
-function formatDate(value) {
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(new Date(`${value}T12:00:00`));
-}
-
-export default function LeavesPage() {
-  const { data, updateLeave } = useAppData();
-  const pending = data.leaveRequests.filter((leave) => leave.status === "Pending");
-  return <>
-    <PageHeader eyebrow="WORKFORCE" title="Leave requests" description="Review time off and understand how approvals affect scheduled coverage." />
-    <div className="leave-summary"><div className="panel"><span>Pending review</span><strong>{pending.length}</strong></div><div className="panel"><span>Approved this month</span><strong>{data.leaveRequests.filter((leave)=>leave.status==="Approved").length}</strong></div><div className="panel"><span>Rejected this month</span><strong>{data.leaveRequests.filter((leave)=>leave.status==="Rejected").length}</strong></div></div>
-    <section className="panel table-panel"><div className="table-toolbar"><div><strong>All requests</strong><p>Approved leave is excluded from future roster drafts.</p></div><div className="filter-pills"><span className="selected">All requests</span><span>Pending ({pending.length})</span></div></div><div className="responsive-table"><table><thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Duration</th><th>Status</th><th>Decision</th></tr></thead><tbody>{data.leaveRequests.map((leave)=>{const employee=data.employees.find((person)=>person.id===leave.employeeId);const start=new Date(`${leave.startDate}T12:00:00`);const end=new Date(`${leave.endDate}T12:00:00`);const duration=Math.round((end-start)/86400000)+1;return <tr key={leave.id}><td><div className="employee-cell"><Initials name={employee?.name||"?"}/><span><strong>{employee?.name||"Unknown employee"}</strong><small>{employee?.email||""}</small></span></div></td><td>{leave.type}</td><td>{formatDate(leave.startDate)} – {formatDate(leave.endDate)}</td><td>{duration} day{duration===1?"":"s"}</td><td><StatusBadge tone={leave.status==="Approved"?"green":leave.status==="Rejected"?"red":"amber"}>{leave.status}</StatusBadge></td><td>{leave.status==="Pending"?<div className="decision-actions"><button className="button button-small button-secondary" onClick={()=>updateLeave(leave.id,"Rejected")}>Decline</button><button className="button button-small button-primary" onClick={()=>updateLeave(leave.id,"Approved")}>Approve</button></div>:<span className="muted-cell">Reviewed</span>}</td></tr>})}</tbody></table></div></section>
-  </>;
+export default function Page() {
+  return <PageClient />;
 }

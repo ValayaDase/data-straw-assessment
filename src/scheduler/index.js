@@ -39,6 +39,7 @@ function getMonthlyCoverageNeeds(data, year, month) {
     const dateKey = getDateKey(year, month, day);
     const holiday = data.publicHolidays.find((item) => item.date === dateKey);
     data.brands.forEach((brand) => {
+      if (brand.active === false) return;
       const rule = data.workingRules.find((item) => item.brandId === brand.id);
       if (!rule || !canWorkOnDate(brand, rule, date, holiday)) return;
       brand.processes.forEach((processId) => {
@@ -160,6 +161,7 @@ export function generateRoster(data, year, month) {
     const dailyNeeds = [];
 
     data.brands.forEach((brand) => {
+      if (brand.active === false) return;
       const rule = data.workingRules.find((item) => item.brandId === brand.id);
       if (!rule || !canWorkOnDate(brand, rule, date, holiday)) return;
 

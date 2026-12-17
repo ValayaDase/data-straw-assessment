@@ -12,6 +12,7 @@ import {
 import { useState } from "react";
 import { AppProvider, useAppData } from "@/components/app-provider";
 import { validateRoster } from "@/scheduler";
+import { getRoleColorClass } from "@/lib/role-colors";
 
 const navigation = [
   { label: "Overview", items: [{ name: "Dashboard", href: "/dashboard", icon: LayoutDashboard }] },
@@ -40,6 +41,10 @@ function Sidebar({ closeMenu }) {
   const pendingLeaves = data.leaveRequests.filter((leave) => leave.status === "Pending").length;
   const validation = validateRoster(data.roster, data);
   const conflictCount = validation.gaps.length + validation.errors.length;
+  const podLeadPages = new Set(["/dashboard", "/employees", "/assignments", "/availability", "/leaves", "/roster", "/conflicts"]);
+  const visibleNavigation = user.role === "Pod Lead"
+    ? navigation.map((group) => ({ ...group, items: group.items.filter((item) => podLeadPages.has(item.href)) })).filter((group) => group.items.length)
+    : navigation;
 
   return (
     <aside className="sidebar">
@@ -53,7 +58,7 @@ function Sidebar({ closeMenu }) {
         <ChevronDown size={15} />
       </button>
       <nav className="side-navigation">
-        {navigation.map((group) => (
+        {visibleNavigation.map((group) => (
           <div className="nav-group" key={group.label}>
             <p className="nav-label">{group.label}</p>
             {group.items.map((item) => {
@@ -84,8 +89,8 @@ function Sidebar({ closeMenu }) {
           <a href="#help">Open guide <ArrowUpRight size={13} /></a>
         </div>
         <button className="profile-button" onClick={() => signOut({ callbackUrl: "/login" })} aria-label={`Sign out ${user.name}`}>
-          <span className="avatar avatar-plum">{user.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
-          <span className="profile-copy"><strong>{user.name}</strong><small>{user.role}</small></span>
+          <span className={`avatar ${getRoleColorClass(user.role)}`}>{user.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
+          <span className="profile-copy"><strong>{user.name}</strong><small className={`role-label ${getRoleColorClass(user.role)}`}>{user.role}</small></span>
           <ChevronDown size={15} />
         </button>
       </div>
@@ -104,7 +109,7 @@ function Topbar({ onMenu }) {
         <label className="search-box"><Search size={16} /><input placeholder="Search anything..." /><kbd><Command size={11} /> K</kbd></label>
         <button className="icon-button" aria-label={unreadNotifications ? `${unreadNotifications} unread notifications` : "No unread notifications"}><Bell size={18} />{unreadNotifications>0&&<i />}</button>
         <span className="topbar-divider" />
-        <span className="avatar avatar-plum top-avatar" aria-label={user.name}>{user.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
+        <span className={`avatar top-avatar ${getRoleColorClass(user.role)}`} aria-label={`${user.name}, ${user.role}`}>{user.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
       </div>
     </header>
   );

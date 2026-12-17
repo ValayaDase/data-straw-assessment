@@ -34,7 +34,7 @@ export function AppProvider({ children, user }) {
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => loadWorkspace(false), 0);
+    const timer = window.setTimeout(() => loadWorkspace(), 0);
     return () => window.clearTimeout(timer);
   }, [loadWorkspace]);
 
@@ -54,7 +54,7 @@ export function AppProvider({ children, user }) {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(getResponseError(result, "The change could not be saved."));
-        setSaveError("");
+        setSaveError(result.warning || "");
         await loadWorkspace(false);
         return true;
       } catch (error) {
@@ -64,8 +64,8 @@ export function AppProvider({ children, user }) {
     });
   }
 
-  function addEmployee(employee) { return persist("employee.create", employee); }
   function updateEmployee(id, changes) { return persist("employee.update", { id, changes }); }
+  function updateOwnPreferences(id, changes) { return persist("employee.preferences.update", { id, changes }); }
   function addAssignment(assignment) { return persist("assignment.create", assignment); }
   function addAvailability(item) { return persist("availability.create", item); }
   function addHoliday(holiday) { return persist("holiday.create", holiday); }
@@ -76,6 +76,8 @@ export function AppProvider({ children, user }) {
   function addBrand(brand) { return persist("brand.create", brand); }
   function addPod(pod) { return persist("pod.create", pod); }
   function addProcess(process) { return persist("process.create", process); }
+  function reportConflict(report) { return persist("conflict.report", report); }
+  function resolveConflict(id) { return persist("conflict.resolve", { id }); }
 
   async function publishRoster(roster) {
     return persist("roster.save", { ...roster, status: "Published" });
@@ -116,8 +118,8 @@ export function AppProvider({ children, user }) {
     loadError,
     loadWorkspace,
     saveError,
-    addEmployee,
     updateEmployee,
+    updateOwnPreferences,
     addAssignment,
     addAvailability,
     addHoliday,
@@ -125,6 +127,8 @@ export function AppProvider({ children, user }) {
     addBrand,
     addPod,
     addProcess,
+    reportConflict,
+    resolveConflict,
     updateLeave,
     requestLeave,
     saveRoster,

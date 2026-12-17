@@ -15,7 +15,7 @@ export async function GET() {
 
   try {
     await connectToDatabase();
-    const users = await User.find({}).select("id name email role podId employeeId active createdAt").sort({ name: 1 }).lean();
+    const users = await User.find({ role: { $ne: "Employee" } }).select("id name email role podId employeeId active createdAt").sort({ name: 1 }).lean();
     return Response.json({ users: users.map(({ _id, __v, ...user }) => user) });
   } catch (error) {
     return Response.json({ error: error.message || "User accounts are temporarily unavailable." }, { status: 503 });
@@ -35,33 +35,45 @@ export async function POST(request) {
   let input;
   try {
     input = z.object({
-      name: z.string().trim().min(2).max(120),
-      email: z.string().email().max(200),
-      password: z.string().min(12).max(128),
-      role: z.enum(["Super Admin", "Operations Manager", "Pod Lead", "Employee"]),
+      name: z.string().trim().min(2).max(120).optional(),
+      email: z.string().email().max(200).optional(),
+      password: z.string().min(12).max(128).optional(),
+      role: z.enum(["Super Admin", "Operations Manager", "Pod Lead"]),
       podId: z.string().optional(),
       employeeId: z.string().optional(),
+    }).superRefine((value, context) => {
+      if (value.role === "Pod Lead") {
+        if (!value.employeeId) context.addIssue({ code: "custom", message: "Choose an employee for the Pod Lead role." });
+      } else {
+        if (!value.name || !value.email || !value.password) context.addIssue({ code: "custom", message: "Enter a name, email, and password." });
+      }
     }).parse(await request.json());
   } catch {
     return Response.json({ error: "Enter a valid name, email, password, and role." }, { status: 400 });
   }
 
-  if (input.role === "Employee" && !input.employeeId) {
-    return Response.json({ error: "Choose the employee record for this account." }, { status: 400 });
-  }
   try {
     await connectToDatabase();
-    let employeeRecord;
-    if (input.role === "Pod Lead" && !(await Pod.exists({ id: input.podId }))) {
-      return Response.json({ error: "Choose an existing pod for this account." }, { status: 400 });
-    }
-    if (input.role === "Employee") {
-      employeeRecord = await Employee.findOne({ id: input.employeeId }).lean();
-      if (!employeeRecord) return Response.json({ error: "Choose an existing employee record." }, { status: 400 });
-      if (employeeRecord.status !== "Active") return Response.json({ error: "Only active employees can sign in." }, { status: 400 });
-      if (employeeRecord.email.toLowerCase() !== input.email.toLowerCase()) {
-        return Response.json({ error: "Use the same email address as the selected employee record." }, { status: 400 });
+    if (input.role === "Pod Lead") {
+      const employee = await Employee.findOne({ id: input.employeeId, status: "Active" }).lean();
+      if (!employee) return Response.json({ error: "Choose an existing active employee." }, { status: 400 });
+      if (!employee.podId || !(await Pod.exists({ id: employee.podId }))) {
+        return Response.json({ error: "Assign this employee to an existing pod before making them a Pod Lead." }, { status: 400 });
       }
+      const account = await User.findOne({ $or: [{ employeeId: employee.id }, { email: employee.email.toLowerCase() }] });
+      if (!account) return Response.json({ error: "This employee has no login yet. Use Create login in Employees first." }, { status: 400 });
+      if (!account.active) return Response.json({ error: "This employee’s login is inactive. Reactivate it before assigning the Pod Lead role." }, { status: 400 });
+      if (account.role !== "Employee" && !(account.role === "Pod Lead" && account.employeeId === employee.id)) {
+        return Response.json({ error: "This employee’s login already has another manager role." }, { status: 409 });
+      }
+      account.role = "Pod Lead";
+      account.employeeId = employee.id;
+      account.podId = employee.podId;
+      account.name = employee.name;
+      account.email = employee.email.toLowerCase();
+      await account.save();
+      await Pod.updateOne({ id: employee.podId }, { $set: { lead: employee.name } });
+      return Response.json({ ok: true, user: { id: account.id, name: account.name, email: account.email, role: account.role, podId: account.podId, employeeId: account.employeeId } });
     }
     const passwordHash = await bcrypt.hash(input.password, 12);
     const user = await User.create({
@@ -70,14 +82,14 @@ export async function POST(request) {
       email: input.email.toLowerCase(),
       passwordHash,
       role: input.role,
-      podId: employeeRecord?.podId || input.podId || undefined,
-      employeeId: input.employeeId || undefined,
+      podId: input.podId || undefined,
     });
     if (input.role === "Pod Lead") {
       await Pod.updateOne({ id: input.podId }, { $set: { lead: input.name } });
     }
     return Response.json({ ok: true, user: { id: user.id, name: user.name, email: user.email, role: user.role, podId: user.podId } });
   } catch (error) {
+    console.error("Manager account operation failed:", error);
     if (error.code === 11000) return Response.json({ error: "An account already uses that email." }, { status: 409 });
     return Response.json({ error: "The account could not be created." }, { status: 503 });
   }
