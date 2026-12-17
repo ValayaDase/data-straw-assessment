@@ -13,7 +13,7 @@ import "@fullcalendar/react/skeleton.css";
 const monthOptions = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export default function RosterPage() {
-  const { data, user, generateMonthlyRoster, saveRoster, publishRoster, addAuditLog } = useAppData();
+  const { data, user, generateMonthlyRoster, resolveRosterConflict, publishRoster, addAuditLog } = useAppData();
   const canManageRoster = ["Super Admin", "Operations Manager"].includes(user?.role);
   const [year, setYear] = useState(data.roster.year || new Date().getFullYear());
   const [month, setMonth] = useState(data.roster.month ?? new Date().getMonth());
@@ -68,16 +68,12 @@ export default function RosterPage() {
     return employees;
   }
 
-  function reassignEntry(entryId, employeeId) {
-    const entries = roster.entries.map((entry) => entry.id === entryId ? { ...entry, employeeId, source: "Manual" } : entry);
-    const nextRoster = {
-      ...roster,
-      id: roster.status === "Published" ? `${roster.id}-draft` : roster.id,
-      entries,
-      status: "Draft",
-    };
-    saveRoster(nextRoster);
-    addAuditLog("Roster assignment changed", `${entryId} · replacement ${employeeId}`);
+  async function reassignEntry(entryId, employeeId) {
+    if (!employeeId || employeeId === roster.entries.find((entry) => entry.id === entryId)?.employeeId) return;
+    const reason = window.prompt("Reason for this roster override (required):", "Adjusted assignment after manager review");
+    if (reason === null || reason.trim().length < 5) return;
+    const conflict = validation.conflicts.find((item) => item.relatedEntryIds.includes(entryId));
+    await resolveRosterConflict({ ...(conflict ? { conflictId: conflict.id } : {}), entryId, employeeId, reason: reason.trim() });
   }
 
   const events = useMemo(() => roster.entries.map((entry) => {

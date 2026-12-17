@@ -78,6 +78,21 @@ export function AppProvider({ children, user }) {
   function addProcess(process) { return persist("process.create", process); }
   function reportConflict(report) { return persist("conflict.report", report); }
   function resolveConflict(id) { return persist("conflict.resolve", { id }); }
+  function resolveRosterConflict(payload) {
+    return queueOperation(async () => {
+      try {
+        const response = await fetch("/api/conflicts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "The conflict could not be resolved.");
+        setSaveError("");
+        await loadWorkspace(false);
+        return true;
+      } catch (error) {
+        setSaveError(error.message || "The conflict could not be resolved.");
+        return false;
+      }
+    });
+  }
 
   async function publishRoster(roster) {
     return persist("roster.save", { ...roster, status: "Published" });
@@ -129,6 +144,7 @@ export function AppProvider({ children, user }) {
     addProcess,
     reportConflict,
     resolveConflict,
+    resolveRosterConflict,
     updateLeave,
     requestLeave,
     saveRoster,

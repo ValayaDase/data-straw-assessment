@@ -42,6 +42,28 @@ export default function SettingsPage() {
     updateWorkingRule(brandId,{workingDays});
     addAuditLog("Working calendar changed",`${data.brands.find((brand)=>brand.id===brandId)?.name} · ${dayLabels[day]}`);
   }
+  function getProcessRuleValues(brand, rule, processId) {
+    return rule?.processRules?.find((item) => item.processId === processId) || {
+      processId,
+      workingDays: rule?.workingDays || [],
+      minimumStaff: rule?.minimumStaff || 1,
+    };
+  }
+  function updateProcessRule(brand, rule, processId, changes) {
+    const processRules = brand.processes.map((id) => {
+      const current = getProcessRuleValues(brand, rule, id);
+      return { ...current, ...(id === processId ? changes : {}) };
+    });
+    updateWorkingRule(brand.id, { processRules });
+    addAuditLog("Process scheduling rule changed", `${brand.name} · ${data.processes.find((item) => item.id === processId)?.name || processId}`);
+  }
+  function toggleProcessDay(brand, rule, processId, day) {
+    const current = getProcessRuleValues(brand, rule, processId);
+    const workingDays = current.workingDays.includes(day)
+      ? current.workingDays.filter((item) => item !== day)
+      : [...current.workingDays, day].sort();
+    updateProcessRule(brand, rule, processId, { workingDays });
+  }
   function saveHoliday(event) {
     event.preventDefault();
     const holiday = { id: createClientId("holiday"), name: holidayName.trim(), date: holidayDate, region: "All teams" };
@@ -76,7 +98,7 @@ export default function SettingsPage() {
   return <>
     <PageHeader eyebrow="MANAGE" title="Settings & user access" description="Manage operating rules, holidays, and employee accounts." />
     <div className="settings-note"><strong>Keep calendars and people separate</strong><p>A brand calendar defines when work is required. Weekly offs and leave define when an employee is available. The scheduler checks both.</p></div>
-    <div className="settings-list">{data.brands.map((brand)=>{const rule=data.workingRules.find((item)=>item.brandId===brand.id);return <section className="panel settings-card" key={brand.id}><div className="settings-brand"><span className={`brand-logo brand-${brand.color}`}>{brand.initials}</span><span><strong>{brand.name}</strong><small>{brand.calendar} · {brand.processes.length} processes</small></span></div><label className="coverage-setting">Minimum people per process<input type="number" min="1" max="20" value={rule?.minimumStaff||1} onChange={(event)=>changeMinimum(brand.id,event.target.value)}/></label><div className="days-setting"><span>Operating days</span><div>{dayLabels.map((day,index)=><button type="button" className={rule?.workingDays.includes(index)?"day-chip selected":"day-chip"} key={day} onClick={()=>toggleDay(brand.id,index)}>{day}</button>)}</div></div></section>})}</div>
+    <div className="settings-list">{data.brands.map((brand)=>{const rule=data.workingRules.find((item)=>item.brandId===brand.id);return <section className="panel settings-card" key={brand.id}><div className="settings-brand"><span className={`brand-logo brand-${brand.color}`}>{brand.initials}</span><span><strong>{brand.name}</strong><small>{brand.calendar} · {brand.processes.length} processes</small></span></div><label className="coverage-setting">Default minimum people per process<input type="number" min="1" max="20" value={rule?.minimumStaff||1} onChange={(event)=>changeMinimum(brand.id,event.target.value)}/></label><div className="days-setting"><span>Brand operating days</span><div>{dayLabels.map((day,index)=><button type="button" className={rule?.workingDays.includes(index)?"day-chip selected":"day-chip"} key={day} onClick={()=>toggleDay(brand.id,index)}>{day}</button>)}</div></div><div className="process-rule-list">{brand.processes.map((processId)=>{const process=data.processes.find((item)=>item.id===processId);const processRule=getProcessRuleValues(brand,rule,processId);return <div className="process-rule" key={processId}><div className="process-rule-heading"><strong>{process?.name||processId}</strong><label>Minimum people<input type="number" min="1" max="100" value={processRule.minimumStaff} onChange={(event)=>updateProcessRule(brand,rule,processId,{minimumStaff:Number(event.target.value)})}/></label></div><div className="days-setting"><span>Process operating days</span><div>{dayLabels.map((day,index)=><button type="button" className={processRule.workingDays.includes(index)?"day-chip selected":"day-chip"} key={day} onClick={()=>toggleProcessDay(brand,rule,processId,index)}>{day}</button>)}</div></div></div>})}</div></section>})}</div>
     <section className="panel holiday-panel"><div className="section-heading"><div><h2>Public holidays</h2><p>These holidays close brands that do not run 365 days.</p></div></div><form className="holiday-form" onSubmit={saveHoliday}><label>Holiday name<input required value={holidayName} onChange={(event)=>setHolidayName(event.target.value)} placeholder="e.g. New Year’s Day"/></label><label>Date<input required type="date" value={holidayDate} onChange={(event)=>setHolidayDate(event.target.value)}/></label><button className="button button-primary" type="submit"><CalendarPlus size={14}/> Add holiday</button></form><div className="holiday-list">{data.publicHolidays.map((holiday)=><div key={holiday.id}><span>{holiday.name}</span><small>{holiday.date} · {holiday.region}</small></div>)}</div></section>
     {canManageUsers&&<section className="panel users-panel"><div className="section-heading"><div><h2>Manager access</h2><p>Pod Leads are selected from existing employees and keep their current login.</p></div></div><form className="user-form" onSubmit={createUser}>
       <label>Role<select value={userForm.role} onChange={(event)=>setUserForm({...userForm,role:event.target.value,employeeId:""})}><option>Operations Manager</option><option>Pod Lead</option><option>Super Admin</option></select></label>

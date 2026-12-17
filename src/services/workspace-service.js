@@ -69,7 +69,7 @@ export function scopeWorkspaceData(data, user) {
   if (user.role === "Pod Lead") {
     const employees = data.employees.filter((item) => item.podId === user.podId);
     const employeeIds = employees.map((item) => item.id);
-    const brands = data.brands.filter((item) => item.podId === user.podId);
+    const brands = data.brands.filter((item) => (item.podIds || [item.podId]).includes(user.podId));
     const brandIds = brands.map((item) => item.id);
     const processIds = [...new Set(brands.flatMap((brand) => brand.processes))];
     return {
@@ -81,13 +81,13 @@ export function scopeWorkspaceData(data, user) {
       assignments: data.assignments.filter((item) => employeeIds.includes(item.employeeId) && brandIds.includes(item.brandId)),
       workingRules: data.workingRules.filter((item) => brandIds.includes(item.brandId)),
       leaveRequests: data.leaveRequests.filter((item) => employeeIds.includes(item.employeeId)),
-      schedulingConflicts: data.schedulingConflicts.filter((item) => employeeIds.includes(item.employeeId)),
+      schedulingConflicts: data.schedulingConflicts.filter((item) => item.employeeId ? employeeIds.includes(item.employeeId) : brandIds.includes(item.brandId)),
       availability: data.availability.filter((item) => employeeIds.includes(item.employeeId)),
       notifications: data.notifications.filter((item) => item.userId === user.id || item.podId === user.podId),
       auditLogs: data.auditLogs.filter((item) => item.actorId === user.id),
       roster: {
         ...data.roster,
-        entries: data.roster.entries.filter((item) => brandIds.includes(item.brandId)),
+        entries: data.roster.entries.filter((item) => brandIds.includes(item.brandId) && employeeIds.includes(item.employeeId)),
         coverageNeeds: (data.roster.coverageNeeds || []).filter((item) => brandIds.includes(item.brandId)),
       },
     };
@@ -105,17 +105,25 @@ async function saveRoster(roster, data) {
   const validation = validateRoster(roster, data);
   if (roster.status === "Published" && !validation.valid) throw new Error("ROSTER_INVALID");
 
+  const activeRoster = await Roster.findOne({}).sort({ year: -1, month: -1, generatedAt: -1 }).select("id").lean();
+  if (activeRoster && activeRoster.id !== roster.id) {
+    await SchedulingConflict.updateMany(
+      { rosterId: activeRoster.id, type: { $ne: "Team report" }, resolutionStatus: { $nin: ["Resolved", "Informational"] } },
+      { $set: { resolutionStatus: "Resolved", resolved: true, resolvedAt: new Date(), resolutionReason: "Superseded by a newer roster draft." } },
+    );
+  }
+
   await upsert(Roster, { id: roster.id }, rosterDocument);
   await RosterEntry.deleteMany({ rosterId: roster.id });
   if (entries.length) await RosterEntry.insertMany(entries.map((entry) => ({ ...entry, rosterId: roster.id })));
 
-  await SchedulingConflict.deleteMany({ rosterId: roster.id, type: { $ne: "Team report" } });
-  const conflicts = [
-    ...validation.errors.map((item, index) => ({ id: `conflict-${roster.id}-hard-${index}`, rosterId: roster.id, date: item.date, type: item.type, severity: "Hard", employeeId: item.entry?.employeeId, brandId: item.entry?.brandId, processId: item.entry?.processId, detail: "This assignment violates a scheduling rule.", resolved: false })),
-    ...validation.gaps.map((item, index) => ({ id: `conflict-${roster.id}-gap-${index}`, rosterId: roster.id, date: item.date, type: "Insufficient coverage", severity: "Hard", brandId: item.brandId, processId: item.processId, detail: `${item.missing} additional team member(s) are needed.`, resolved: false })),
-    ...validation.preferences.map((item, index) => ({ id: `conflict-${roster.id}-preference-${index}`, rosterId: roster.id, date: item.date, type: item.type, severity: "Soft", employeeId: item.entry.employeeId, brandId: item.entry.brandId, processId: item.entry.processId, detail: "Employee preference was not met.", resolved: false })),
-  ];
-  if (conflicts.length) await SchedulingConflict.insertMany(conflicts);
+  const conflicts = validation.conflicts.map((conflict) => ({ ...conflict, rosterId: roster.id, detail: conflict.description, resolved: conflict.resolutionStatus === "Informational" }));
+  const conflictIds = conflicts.map((conflict) => conflict.id);
+  await SchedulingConflict.updateMany(
+    { rosterId: roster.id, type: { $ne: "Team report" }, id: { $nin: conflictIds }, resolutionStatus: { $ne: "Informational" } },
+    { $set: { resolutionStatus: "Resolved", resolved: true, resolvedAt: new Date() } },
+  );
+  for (const conflict of conflicts) await upsert(SchedulingConflict, { id: conflict.id }, conflict);
   return validation;
 }
 
@@ -256,7 +264,7 @@ export async function writeWorkspaceAction(action, payload, user) {
       rosterId: current.data.roster.id || "none",
       date: payload.date,
       type: "Team report",
-      severity: "Soft",
+      severity: "Soft Constraint",
       employeeId: employee.id,
       detail: payload.detail,
       reportedBy: user.id,
@@ -272,7 +280,7 @@ export async function writeWorkspaceAction(action, payload, user) {
       createdAt: new Date(),
     });
   } else if (action === "conflict.resolve") {
-    const result = await SchedulingConflict.updateOne({ id: payload.id, type: "Team report" }, { $set: { resolved: true, resolvedBy: user.name } });
+    const result = await SchedulingConflict.updateOne({ id: payload.id, type: "Team report" }, { $set: { resolved: true, resolutionStatus: "Resolved", resolvedBy: user.name, resolvedAt: new Date() } });
     if (!result.matchedCount) throw new Error("CONFLICT_NOT_FOUND");
     await upsert(AuditLog, { id: `audit-${payload.id}-resolved` }, {
       id: `audit-${payload.id}-resolved`,
@@ -285,6 +293,12 @@ export async function writeWorkspaceAction(action, payload, user) {
   } else if (action === "rule.update") {
     const brand = await Brand.findOne({ id: payload.brandId }).lean();
     if (!brand) throw new Error("BRAND_NOT_FOUND");
+    if (payload.changes.processRules) {
+      const processIds = payload.changes.processRules.map((item) => item.processId);
+      if (new Set(processIds).size !== processIds.length || processIds.some((processId) => !brand.processes.includes(processId))) {
+        throw new Error("PROCESS_RULES_INVALID");
+      }
+    }
     await WorkingRule.updateOne({ brandId: payload.brandId }, { $set: payload.changes }, { runValidators: true });
     const rule = await WorkingRule.findOne({ brandId: payload.brandId }).lean();
     if (!rule) throw new Error("WORKING_RULE_NOT_FOUND");
@@ -313,12 +327,13 @@ export async function writeWorkspaceAction(action, payload, user) {
       createdAt: new Date(),
     });
   } else if (action === "brand.create") {
-    const pod = await Pod.findOne({ id: payload.podId, active: { $ne: false } }).lean();
+    const podIds = [...new Set(payload.podIds || [payload.podId])];
+    const podCount = await Pod.countDocuments({ id: { $in: podIds }, active: { $ne: false } });
     const processCount = await Process.countDocuments({ id: { $in: payload.processes }, active: { $ne: false } });
-    if (!pod || processCount !== new Set(payload.processes).size) throw new Error("BRAND_REFERENCE_NOT_FOUND");
+    if (podCount !== podIds.length || processCount !== new Set(payload.processes).size) throw new Error("BRAND_REFERENCE_NOT_FOUND");
     const existingBrand = await Brand.findOne({ name: payload.name }).select("id").lean();
     if (existingBrand && existingBrand.id !== payload.id) throw new Error("BRAND_NAME_EXISTS");
-    await upsert(Brand, { id: payload.id }, payload);
+    await upsert(Brand, { id: payload.id }, { ...payload, podId: podIds[0], podIds, coverage: payload.coverage });
     const days = payload.calendar === "Weekdays" ? [1, 2, 3, 4, 5] : payload.calendar === "No Sundays" ? [1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5, 6];
     await upsert(WorkingRule, { brandId: payload.id }, { id: `rule-${payload.id}`, brandId: payload.id, workingDays: days, minimumStaff: payload.coverage });
   } else if (action === "availability.create") {

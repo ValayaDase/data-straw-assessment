@@ -125,7 +125,7 @@ export default function AppShell({ children, user }) {
   const [menuOpen, setMenuOpen] = useState(false);
   return (
     <AppProvider user={user}>
-      <div className="app-frame">
+      <div className={`app-frame ${getRoleColorClass(user.role)}`}>
         <div className={`mobile-overlay ${menuOpen ? "show" : ""}`} onClick={() => setMenuOpen(false)} />
         <div className={`sidebar-wrap ${menuOpen ? "menu-open" : ""}`}>
           <Sidebar closeMenu={() => setMenuOpen(false)} />

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomUUID } from "node:crypto";
 import { getAuthorizedUser } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { generateRoster } from "@/scheduler";
@@ -32,7 +33,10 @@ export async function POST(request) {
       return Response.json({ error: "Create at least one pod, process, brand, employee, and assignment before generating a roster." }, { status: 400 });
     }
     const result = generateRoster(workspace, input.year, input.month);
-    if (workspace.roster?.status === "Published") result.roster.id = `${workspace.roster.id}-draft`;
+    if (workspace.roster?.status === "Published") {
+      result.roster.id = `${workspace.roster.id}-draft`;
+      result.roster.entries = result.roster.entries.map((entry) => ({ ...entry, id: `draft-entry-${randomUUID()}` }));
+    }
     await writeWorkspaceAction("roster.save", result.roster, user);
     return Response.json(result);
   } catch (error) {

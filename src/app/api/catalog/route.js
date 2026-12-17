@@ -37,7 +37,7 @@ async function updateRecord(request, archive) {
 
     if (archive) {
       if (type === "pod") {
-        const [employees, brands] = await Promise.all([Employee.countDocuments({ podId: id, status: "Active" }), Brand.countDocuments({ podId: id, active: { $ne: false } })]);
+        const [employees, brands] = await Promise.all([Employee.countDocuments({ podId: id, status: "Active" }), Brand.countDocuments({ $or: [{ podId: id }, { podIds: id }], active: { $ne: false } })]);
         if (employees || brands) return Response.json({ error: "Move active employees and brands to another pod before removing this pod." }, { status: 409 });
       }
       if (type === "process") {
@@ -52,8 +52,15 @@ async function updateRecord(request, archive) {
 
     let allowed = {};
     if (type === "brand") {
-      allowed = z.object({ name: z.string().trim().min(2).max(100).optional(), podId: z.string().min(1).optional(), calendar: z.enum(["Weekdays", "No Sundays", "365 days", "Custom"]).optional(), processes: z.array(z.string().min(1)).min(1).optional(), coverage: z.number().int().min(1).max(100).optional() }).strict().parse(changes);
+      allowed = z.object({ name: z.string().trim().min(2).max(100).optional(), podId: z.string().min(1).optional(), podIds: z.array(z.string().min(1)).min(1).max(20).optional(), calendar: z.enum(["Weekdays", "No Sundays", "365 days", "Custom"]).optional(), processes: z.array(z.string().min(1)).min(1).optional(), coverage: z.number().int().min(1).max(100).optional() }).strict().parse(changes);
       if (allowed.name && await Brand.exists({ name: allowed.name, id: { $ne: id } })) return Response.json({ error: "A brand with this name already exists." }, { status: 409 });
+      if (allowed.podIds) {
+        const podIds = [...new Set(allowed.podIds)];
+        const podCount = await Pod.countDocuments({ id: { $in: podIds }, active: { $ne: false } });
+        if (podCount !== podIds.length) return Response.json({ error: "Choose active pods from the list." }, { status: 400 });
+        allowed.podIds = podIds;
+        allowed.podId = podIds[0];
+      }
       if (allowed.podId && !(await Pod.exists({ id: allowed.podId, active: { $ne: false } }))) return Response.json({ error: "Choose an active pod." }, { status: 400 });
       if (allowed.processes) {
         const count = await Process.countDocuments({ id: { $in: allowed.processes }, active: { $ne: false } });

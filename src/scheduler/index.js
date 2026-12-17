@@ -1,12 +1,9 @@
+function getApprovedLeave(employeeId, date, leaveRequests = []) {
+  return leaveRequests.find((leave) => leave.employeeId === employeeId && leave.status === "Approved" && date >= leave.startDate && date <= leave.endDate);
+}
+
 function isOnLeave(employeeId, date, leaveRequests) {
-  return leaveRequests.some((leave) => {
-    return (
-      leave.employeeId === employeeId &&
-      leave.status === "Approved" &&
-      date >= leave.startDate &&
-      date <= leave.endDate
-    );
-  });
+  return Boolean(getApprovedLeave(employeeId, date, leaveRequests));
 }
 
 function isUnavailable(employeeId, date, availability) {
@@ -17,17 +14,36 @@ function getDateKey(year, month, day) {
   return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-function getWeekKey(dateKey) {
-  const date = new Date(`${dateKey}T12:00:00`);
-  const firstDay = new Date(date.getFullYear(), 0, 1);
-  const week = Math.ceil(((date - firstDay) / 86400000 + firstDay.getDay() + 1) / 7);
-  return `${date.getFullYear()}-${week}`;
+function isValidDateKey(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return false;
+  const date = new Date(`${value}T12:00:00`);
+  return !Number.isNaN(date.getTime()) && getDateKey(date.getFullYear(), date.getMonth(), date.getDate()) === value;
 }
 
-function canWorkOnDate(brand, rule, date, holiday) {
+function createDraftEntryId() {
+  return `draft-entry-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+}
+
+function getWeekKey(dateKey) {
+  const date = new Date(`${dateKey}T12:00:00`);
+  date.setDate(date.getDate() - date.getDay());
+  return getDateKey(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function getProcessRule(rule, processId) {
+  return rule.processRules?.find((item) => item.processId === processId);
+}
+
+function getMaxDaysPerWeek(employee) {
+  return Number.isInteger(employee.maxDaysPerWeek) ? employee.maxDaysPerWeek : 5;
+}
+
+function canWorkOnDate(brand, rule, date, holiday, processId) {
   const dayOfWeek = date.getDay();
   if (holiday && brand.calendar !== "365 days") return false;
-  return rule.workingDays.includes(dayOfWeek);
+  if (!rule.workingDays?.includes(dayOfWeek)) return false;
+  const processRule = getProcessRule(rule, processId);
+  return !processRule || processRule.workingDays.includes(dayOfWeek);
 }
 
 function getMonthlyCoverageNeeds(data, year, month) {
@@ -41,9 +57,11 @@ function getMonthlyCoverageNeeds(data, year, month) {
     data.brands.forEach((brand) => {
       if (brand.active === false) return;
       const rule = data.workingRules.find((item) => item.brandId === brand.id);
-      if (!rule || !canWorkOnDate(brand, rule, date, holiday)) return;
+      if (!rule) return;
       brand.processes.forEach((processId) => {
-        needs.push({ date: dateKey, brandId: brand.id, processId, minimumStaff: rule.minimumStaff });
+        const processRule = getProcessRule(rule, processId);
+        if (!canWorkOnDate(brand, rule, date, holiday, processId)) return;
+        needs.push({ date: dateKey, brandId: brand.id, processId, minimumStaff: processRule?.minimumStaff || rule.minimumStaff });
       });
     });
   }
@@ -53,73 +71,149 @@ function getMonthlyCoverageNeeds(data, year, month) {
 export function validateRoster(roster, data) {
   const errors = [];
   const preferences = [];
+  const conflicts = [];
   const entries = roster.entries || [];
-  const seen = new Set();
+  const byEmployeeAndDate = new Map();
+  const hardInvalidEntryIds = new Set();
+
+  function addConflict(type, severity, fields = {}) {
+    const relatedEntryIds = [...new Set(fields.relatedEntryIds || (fields.entry?.id ? [fields.entry.id] : []))];
+    const identity = [type, fields.date || "", fields.employeeId || fields.entry?.employeeId || "", fields.brandId || fields.entry?.brandId || "", fields.processId || fields.entry?.processId || "", relatedEntryIds.join(",")].join("|");
+    conflicts.push({
+      id: `conflict:${identity}`,
+      type,
+      severity,
+      employeeId: fields.employeeId || fields.entry?.employeeId,
+      brandId: fields.brandId || fields.entry?.brandId,
+      processId: fields.processId || fields.entry?.processId,
+      date: fields.date || fields.entry?.date,
+      description: fields.description || type,
+      relatedEntryIds,
+      expectedCoverage: fields.expectedCoverage,
+      actualCoverage: fields.actualCoverage,
+      resolutionStatus: severity === "Informational" ? "Informational" : "Open",
+    });
+  }
+
+  const activeBrands = data.brands.filter((brand) => brand.active !== false);
+  activeBrands.forEach((brand) => {
+    const monthStart = `${roster.year}-${String(roster.month + 1).padStart(2, "0")}-01`;
+    if (!brand.processes?.length) {
+      errors.push({ type: "Missing process requirements", brandId: brand.id });
+      addConflict("Missing process requirements", "Hard Constraint", { date: monthStart, brandId: brand.id, description: `${brand.name} has no process requirements, so coverage cannot be planned.` });
+    }
+    if (!data.workingRules.some((rule) => rule.brandId === brand.id)) {
+      errors.push({ type: "Missing working rule", brandId: brand.id });
+      addConflict("Missing working rule", "Hard Constraint", { date: monthStart, brandId: brand.id, description: `${brand.name} has no working rule. Configure operating days and staffing.` });
+    }
+  });
 
   entries.forEach((entry) => {
     const employee = data.employees.find((person) => person.id === entry.employeeId);
-    const brand = data.brands.find((item) => item.id === entry.brandId);
+    const brand = activeBrands.find((item) => item.id === entry.brandId);
     const assignment = data.assignments.find((item) => {
       return item.employeeId === entry.employeeId && item.brandId === entry.brandId && item.active;
     });
 
     if (!employee || !brand || !assignment) {
       errors.push({ type: "Invalid assignment", date: entry.date, entry });
-      return;
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Employee assignment / eligibility", "Hard Constraint", { entry, description: "The employee, brand, or active assignment is missing." });
     }
 
-    if (!employee.skills.includes(entry.processId) || !assignment.processIds.includes(entry.processId)) {
+    if (employee && assignment && (!employee.skills.includes(entry.processId) || !assignment.processIds.includes(entry.processId) || !brand?.processes.includes(entry.processId) || !data.processes.some((item) => item.id === entry.processId && item.active !== false))) {
       errors.push({ type: "Process eligibility", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Employee assignment / eligibility", "Hard Constraint", { entry, description: "The employee is not eligible for this brand and process." });
     }
 
-    if (!brand.processes.includes(entry.processId)) {
+    if (brand && !brand.processes.includes(entry.processId)) {
       errors.push({ type: "Process not offered by brand", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Employee assignment / eligibility", "Hard Constraint", { entry, description: "This process is not offered by the selected brand." });
     }
 
-    const rule = data.workingRules.find((item) => item.brandId === brand.id);
+    const hasValidDate = isValidDateKey(entry.date);
+    if (!hasValidDate) {
+      errors.push({ type: "Invalid assignment date", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Invalid assignment date", "Hard Constraint", { entry, description: "This roster entry does not contain a valid calendar date." });
+    }
+    if (hasValidDate) {
+      const entryDate = new Date(`${entry.date}T12:00:00`);
+      if (entryDate.getFullYear() !== roster.year || entryDate.getMonth() !== roster.month) {
+        errors.push({ type: "Assignment outside roster month", date: entry.date, entry });
+        hardInvalidEntryIds.add(entry.id);
+        addConflict("Assignment outside roster month", "Hard Constraint", { entry, description: "This assignment is outside the roster’s selected month." });
+      }
+    }
+
+    const rule = brand && data.workingRules.find((item) => item.brandId === brand.id);
     const day = new Date(`${entry.date}T12:00:00`).getDay();
-    if (!rule?.workingDays.includes(day)) {
+    if (brand && rule && hasValidDate && !canWorkOnDate(brand, rule, new Date(`${entry.date}T12:00:00`), null, entry.processId)) {
       errors.push({ type: "Brand calendar conflict", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Brand calendar conflict", "Hard Constraint", { entry, description: "This brand is not scheduled to operate on this date." });
     }
 
-    if (employee.weeklyOff === day) {
+    if (employee && hasValidDate && employee.weeklyOff === day) {
       errors.push({ type: "Weekly off conflict", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Weekly-off conflict", "Hard Constraint", { entry, description: "The assignment falls on the employee’s weekly off." });
     }
-    if (employee.preferredDaysOff?.includes(day) && employee.weeklyOff !== day) {
+    if (employee && employee.preferredDaysOff?.includes(day) && employee.weeklyOff !== day) {
       preferences.push({ type: "Preferred day off", date: entry.date, entry });
+      addConflict("Soft preference violation", "Soft Constraint", { entry, description: "The employee’s preferred day off could not be honored." });
     }
 
-    if (isOnLeave(employee.id, entry.date, data.leaveRequests)) {
-      errors.push({ type: "Approved leave conflict", date: entry.date, entry });
+    const approvedLeave = employee && getApprovedLeave(employee.id, entry.date, data.leaveRequests);
+    if (approvedLeave) {
+      const isCompOff = approvedLeave.type?.toLowerCase().includes("comp-off");
+      const type = isCompOff ? "Comp-off conflict" : "Approved leave conflict";
+      errors.push({ type, date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict(type, "Hard Constraint", { entry, description: isCompOff ? "The employee has an approved comp-off on this date." : "The employee has approved leave on this date." });
     }
 
-    if (isUnavailable(employee.id, entry.date, data.availability || [])) {
-      errors.push({ type: "Unavailable assignment", date: entry.date, entry });
+    if (employee && isUnavailable(employee.id, entry.date, data.availability || [])) {
+      const unavailable = data.availability.find((item) => item.employeeId === employee.id && item.date === entry.date);
+      const type = unavailable?.status === "Comp-off" ? "Comp-off conflict" : "Unavailable assignment";
+      errors.push({ type, date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict(unavailable?.status === "Comp-off" ? "Comp-off conflict" : "Availability conflict", "Hard Constraint", { entry, description: unavailable?.status === "Comp-off" ? "The employee has a comp-off on this date." : "The employee is marked unavailable on this date." });
     }
 
-    if (employee.status !== "Active") {
+    if (employee && employee.status !== "Active") {
       errors.push({ type: "Inactive employee assignment", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Employee assignment / eligibility", "Hard Constraint", { entry, description: "The assigned employee is not active." });
     }
 
     const holiday = data.publicHolidays.find((item) => item.date === entry.date);
-    if (holiday && brand.calendar !== "365 days") {
+    if (holiday && brand && brand.calendar !== "365 days") {
       errors.push({ type: "Public holiday conflict", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Public holiday conflict", "Hard Constraint", { entry, description: "The brand is closed for this public holiday." });
     }
 
     const key = `${entry.employeeId}-${entry.date}`;
-    if (seen.has(key)) errors.push({ type: "Overlapping assignments", date: entry.date, entry });
-    seen.add(key);
+    if (!byEmployeeAndDate.has(key)) byEmployeeAndDate.set(key, []);
+    byEmployeeAndDate.get(key).push(entry);
+  });
+
+  byEmployeeAndDate.forEach((sameDayEntries) => {
+    if (sameDayEntries.length < 2) return;
+    const entryIds = sameDayEntries.map((entry) => entry.id);
+    sameDayEntries.forEach((entry) => {
+      errors.push({ type: "Overlapping assignments", date: entry.date, entry });
+      hardInvalidEntryIds.add(entry.id);
+      addConflict("Double booking", "Hard Constraint", { entry, relatedEntryIds: entryIds, description: `This employee has ${sameDayEntries.length} assignments on the same date.` });
+    });
   });
 
   const gaps = [];
-  const grouped = new Map();
-  entries.forEach((entry) => {
-    const key = `${entry.date}-${entry.brandId}-${entry.processId}`;
-    grouped.set(key, (grouped.get(key) || 0) + 1);
-  });
-
   const weeklyDays = new Map();
-  entries.forEach((entry) => {
+  entries.filter((entry) => isValidDateKey(entry.date)).forEach((entry) => {
     const key = `${entry.employeeId}::${getWeekKey(entry.date)}`;
     if (!weeklyDays.has(key)) weeklyDays.set(key, new Set());
     weeklyDays.get(key).add(entry.date);
@@ -128,57 +222,68 @@ export function validateRoster(roster, data) {
   weeklyDays.forEach((dates, key) => {
     const employeeId = key.split("::")[0];
     const employee = data.employees.find((person) => person.id === employeeId);
-    if (employee && dates.size > employee.maxDaysPerWeek) {
+    if (employee && dates.size > getMaxDaysPerWeek(employee)) {
+      const weekEntries = entries.filter((entry) => entry.employeeId === employeeId && getWeekKey(entry.date) === key.split("::")[1]);
+      weekEntries.forEach((entry) => hardInvalidEntryIds.add(entry.id));
+      const weekStart = new Date(`${weekEntries[0]?.date}T12:00:00`);
+      weekStart.setDate(weekStart.getDate() - weekStart.getDay());
       errors.push({ type: "Weekly work limit", employeeId, dates: [...dates] });
+      addConflict("Maximum workload violation", "Hard Constraint", { employeeId, date: getDateKey(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate()), relatedEntryIds: weekEntries.map((entry) => entry.id), description: `The employee is scheduled ${dates.size} days in this week; their limit is ${getMaxDaysPerWeek(employee)}.` });
     }
   });
 
   const coverageNeeds = getMonthlyCoverageNeeds(data, roster.year, roster.month);
   coverageNeeds.forEach((need) => {
-    const key = `${need.date}-${need.brandId}-${need.processId}`;
-    const assigned = grouped.get(key) || 0;
+    const eligibleEntries = entries.filter((entry) => entry.date === need.date && entry.brandId === need.brandId && entry.processId === need.processId && !hardInvalidEntryIds.has(entry.id));
+    const assigned = new Set(eligibleEntries.map((entry) => entry.employeeId)).size;
     if (assigned < need.minimumStaff) {
       gaps.push({ ...need, assigned, missing: need.minimumStaff - assigned });
+      const relatedEntryIds = entries.filter((entry) => entry.date === need.date && entry.brandId === need.brandId && entry.processId === need.processId).map((entry) => entry.id);
+      addConflict("Coverage gap", "Hard Constraint", { ...need, relatedEntryIds, expectedCoverage: need.minimumStaff, actualCoverage: assigned, description: `${need.minimumStaff - assigned} additional eligible team member(s) are needed to meet coverage.` });
     }
   });
 
-  return { valid: errors.length === 0 && gaps.length === 0, errors, gaps, preferences, coverageNeeds };
+  entries.filter((entry) => entry.source === "Manual").forEach((entry) => addConflict("Manual override", "Informational", { entry, description: "This roster assignment was changed manually." }));
+
+  const uniqueConflicts = [...new Map(conflicts.map((conflict) => [conflict.id, conflict])).values()];
+  const valid = !uniqueConflicts.some((conflict) => conflict.severity === "Hard Constraint");
+  return { valid, errors, gaps, preferences, conflicts: uniqueConflicts, coverageNeeds };
 }
 
-export function generateRoster(data, year, month) {
-  const entries = [];
-  const coverageNeeds = [];
+export function generateRoster(data, year, month, options = {}) {
+  const coverageNeeds = getMonthlyCoverageNeeds(data, year, month);
+  const shouldRegenerate = (entry) => {
+    if (!options.affected) return true;
+    if (!options.affected.dates?.size && !options.affected.brandIds?.length) return true;
+    if (options.affected.dates?.has(entry.date)) return true;
+    return Boolean(options.affected.brandIds?.includes(entry.brandId));
+  };
+  const entries = [...(options.preservedEntries || [])];
   const workload = new Map();
   const weeklyDays = new Map();
   const weekendWorkload = new Map();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const usedByDate = new Map();
 
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    const date = new Date(year, month, day);
-    const dateKey = getDateKey(year, month, day);
-    const holiday = data.publicHolidays.find((item) => item.date === dateKey);
-    const usedToday = new Set();
-    const dailyNeeds = [];
+  function recordEntry(entry) {
+    const employee = data.employees.find((person) => person.id === entry.employeeId);
+    if (!employee) return;
+    workload.set(employee.id, (workload.get(employee.id) || 0) + 1);
+    if (new Date(`${entry.date}T12:00:00`).getDay() === 0 || new Date(`${entry.date}T12:00:00`).getDay() === 6) {
+      weekendWorkload.set(employee.id, (weekendWorkload.get(employee.id) || 0) + 1);
+    }
+    const weekKey = `${employee.id}::${getWeekKey(entry.date)}`;
+    if (!weeklyDays.has(weekKey)) weeklyDays.set(weekKey, new Set());
+    weeklyDays.get(weekKey).add(entry.date);
+    if (!usedByDate.has(entry.date)) usedByDate.set(entry.date, new Set());
+    usedByDate.get(entry.date).add(employee.id);
+  }
+  entries.forEach(recordEntry);
 
-    data.brands.forEach((brand) => {
-      if (brand.active === false) return;
-      const rule = data.workingRules.find((item) => item.brandId === brand.id);
-      if (!rule || !canWorkOnDate(brand, rule, date, holiday)) return;
-
-      brand.processes.forEach((processId) => {
-        dailyNeeds.push({
-          date: dateKey,
-          brandId: brand.id,
-          processId,
-          minimumStaff: rule.minimumStaff,
-        });
-      });
-    });
-
-    coverageNeeds.push(...dailyNeeds);
-
-    // Fill the hardest roles first so a multi-skilled employee is not used
-    // where a specialist could have covered the work.
+  const dates = [...new Set(coverageNeeds.filter(shouldRegenerate).map((need) => need.date))].sort();
+  for (const dateKey of dates) {
+    const date = new Date(`${dateKey}T12:00:00`);
+    const dailyNeeds = coverageNeeds.filter((need) => need.date === dateKey && shouldRegenerate(need));
+    const usedToday = usedByDate.get(dateKey) || new Set();
     dailyNeeds.sort((left, right) => {
       const countCandidates = (need) => data.assignments.filter((assignment) => {
         if (!assignment.active || assignment.brandId !== need.brandId || !assignment.processIds.includes(need.processId)) return false;
@@ -187,15 +292,15 @@ export function generateRoster(data, year, month) {
           && employee.weeklyOff !== date.getDay()
           && !isOnLeave(employee.id, dateKey, data.leaveRequests)
           && !isUnavailable(employee.id, dateKey, data.availability || [])
-          && (weeklyDays.get(`${employee.id}::${getWeekKey(dateKey)}`)?.size || 0) < employee.maxDaysPerWeek;
+          && !usedToday.has(employee.id)
+          && (weeklyDays.get(`${employee.id}::${getWeekKey(dateKey)}`)?.size || 0) < getMaxDaysPerWeek(employee);
       }).length;
-      const scarcity = countCandidates(left) - countCandidates(right);
-      if (scarcity) return scarcity;
-      return `${left.brandId}-${left.processId}`.localeCompare(`${right.brandId}-${right.processId}`);
+      return countCandidates(left) - countCandidates(right) || `${left.brandId}-${left.processId}`.localeCompare(`${right.brandId}-${right.processId}`);
     });
 
     for (const need of dailyNeeds) {
-      for (let seat = 0; seat < need.minimumStaff; seat += 1) {
+      const alreadyAssigned = entries.filter((entry) => entry.date === dateKey && entry.brandId === need.brandId && entry.processId === need.processId).length;
+      for (let seat = alreadyAssigned; seat < need.minimumStaff; seat += 1) {
         const candidates = data.assignments
           .filter((assignment) => assignment.active && assignment.brandId === need.brandId && assignment.processIds.includes(need.processId))
           .map((assignment) => data.employees.find((person) => person.id === assignment.employeeId))
@@ -204,38 +309,21 @@ export function generateRoster(data, year, month) {
             && person.weeklyOff !== date.getDay()
             && !isOnLeave(person.id, dateKey, data.leaveRequests)
             && !isUnavailable(person.id, dateKey, data.availability || [])
-            && (weeklyDays.get(`${person.id}::${getWeekKey(dateKey)}`)?.size || 0) < person.maxDaysPerWeek)
+            && (weeklyDays.get(`${person.id}::${getWeekKey(dateKey)}`)?.size || 0) < getMaxDaysPerWeek(person))
           .sort((left, right) => {
             const weekendDay = date.getDay() === 0 || date.getDay() === 6;
-            const leftScore = (workload.get(left.id) || 0)
-              + (left.preferredDaysOff?.includes(date.getDay()) ? 3 : 0)
-              + (weekendDay ? weekendWorkload.get(left.id) || 0 : 0);
-            const rightScore = (workload.get(right.id) || 0)
-              + (right.preferredDaysOff?.includes(date.getDay()) ? 3 : 0)
-              + (weekendDay ? weekendWorkload.get(right.id) || 0 : 0);
-            return leftScore - rightScore || left.name.localeCompare(right.name);
+            const leftScore = (workload.get(left.id) || 0) + (left.preferredDaysOff?.includes(date.getDay()) ? 3 : 0) + (weekendDay ? weekendWorkload.get(left.id) || 0 : 0);
+            const rightScore = (workload.get(right.id) || 0) + (right.preferredDaysOff?.includes(date.getDay()) ? 3 : 0) + (weekendDay ? weekendWorkload.get(right.id) || 0 : 0);
+            return leftScore - rightScore || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
           });
-
         const selected = candidates[0];
         if (!selected) continue;
-
+        const entry = { id: `${dateKey}-${need.brandId}-${need.processId}-${seat}`, date: dateKey, employeeId: selected.id, brandId: need.brandId, processId: need.processId, source: "Generated" };
+        entries.push(entry);
         usedToday.add(selected.id);
-        workload.set(selected.id, (workload.get(selected.id) || 0) + 1);
-        if (date.getDay() === 0 || date.getDay() === 6) {
-          weekendWorkload.set(selected.id, (weekendWorkload.get(selected.id) || 0) + 1);
-        }
-        const weekKey = `${selected.id}::${getWeekKey(dateKey)}`;
-        if (!weeklyDays.has(weekKey)) weeklyDays.set(weekKey, new Set());
-        weeklyDays.get(weekKey).add(dateKey);
-        entries.push({
-          id: `${dateKey}-${need.brandId}-${need.processId}-${seat}`,
-          date: dateKey,
-          employeeId: selected.id,
-          brandId: need.brandId,
-          processId: need.processId,
-          source: "Generated",
-        });
+        recordEntry(entry);
       }
+      usedByDate.set(dateKey, usedToday);
     }
   }
 
@@ -248,11 +336,15 @@ export function generateRoster(data, year, month) {
     entries,
     coverageNeeds,
   };
-
   return { roster, validation: validateRoster(roster, data) };
 }
 
 export function findReplacementResources(data, entry, unavailableIds = []) {
+  const brand = data.brands.find((item) => item.id === entry.brandId);
+  const rule = data.workingRules.find((item) => item.brandId === entry.brandId);
+  const date = entry.date ? new Date(`${entry.date}T12:00:00`) : null;
+  const holiday = entry.date && data.publicHolidays.find((item) => item.date === entry.date);
+  if (entry.date && (!brand || !rule || !isValidDateKey(entry.date) || !canWorkOnDate(brand, rule, date, holiday, entry.processId))) return [];
   const assignedToday = new Set(
     entry.date
       ? data.roster.entries.filter((item) => item.date === entry.date).map((item) => item.employeeId)
@@ -265,6 +357,7 @@ export function findReplacementResources(data, entry, unavailableIds = []) {
       return (
         assignment.active &&
         assignment.brandId === entry.brandId &&
+        brand?.processes.includes(entry.processId) &&
         assignment.processIds.includes(entry.processId) &&
         assignment.employeeId !== entry.employeeId &&
         !unavailableIds.includes(assignment.employeeId)
@@ -273,6 +366,7 @@ export function findReplacementResources(data, entry, unavailableIds = []) {
     .map((assignment) => data.employees.find((person) => person.id === assignment.employeeId))
     .filter((employee) => employee && employee.status === "Active")
     .filter((employee) => employee.skills.includes(entry.processId))
+    .filter(() => data.processes.some((item) => item.id === entry.processId && item.active !== false))
     .filter((employee) => !assignedToday.has(employee.id))
     .filter((employee) => day === null || employee.weeklyOff !== day)
     .filter((employee) => !entry.date || !isOnLeave(employee.id, entry.date, data.leaveRequests))
@@ -280,13 +374,17 @@ export function findReplacementResources(data, entry, unavailableIds = []) {
     .filter((employee) => {
       if (!entry.date) return true;
       const workedDays = new Set(data.roster.entries.filter((item) => item.employeeId === employee.id && getWeekKey(item.date) === getWeekKey(entry.date)).map((item) => item.date));
-      return workedDays.size < employee.maxDaysPerWeek;
+      return workedDays.size < getMaxDaysPerWeek(employee);
+    })
+    .sort((left, right) => {
+      const leftLoad = data.roster.entries.filter((item) => item.employeeId === left.id).length;
+      const rightLoad = data.roster.entries.filter((item) => item.employeeId === right.id).length;
+      return leftLoad - rightLoad || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
     })
     .slice(0, 5);
 }
 
 export function regenerateRosterPart(data, roster, affected = {}) {
-  const generated = generateRoster(data, roster.year, roster.month).roster;
   const isAffected = (entry) => {
     if (affected.dates && affected.dates.has(entry.date)) return true;
     if (affected.brandIds && affected.brandIds.includes(entry.brandId)) return true;
@@ -294,12 +392,13 @@ export function regenerateRosterPart(data, roster, affected = {}) {
   };
 
   const preservedEntries = roster.entries.filter((entry) => !isAffected(entry));
-  const changedEntries = generated.entries.filter(isAffected);
+  const generated = generateRoster(data, roster.year, roster.month, { preservedEntries, affected }).roster;
+  const entries = generated.entries.sort((left, right) => left.date.localeCompare(right.date) || left.brandId.localeCompare(right.brandId));
   const nextRoster = {
     ...generated,
     id: roster.status === "Published" ? `${roster.id}-draft` : roster.id,
     status: "Draft",
-    entries: [...preservedEntries, ...changedEntries].sort((left, right) => left.date.localeCompare(right.date)),
+    entries: roster.status === "Published" ? entries.map((entry) => ({ ...entry, id: createDraftEntryId() })) : entries,
   };
 
   return { roster: nextRoster, validation: validateRoster(nextRoster, data) };

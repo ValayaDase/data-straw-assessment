@@ -812,10 +812,22 @@ body, .app-frame, .employee-frame { background: var(--roster-paper); }
   .employee-edit-modal { max-height: calc(100vh - 20px); padding: 13px; }
 }
 
-.role-super-admin { background: #eee8f8; color: #66488f; }
-.role-operations-manager { background: #e7f0fb; color: #38638d; }
-.role-pod-lead { background: #fff1d6; color: #936315; }
-.role-employee { background: #e4f3ec; color: #357555; }
+.role-super-admin { --role-accent: #7653a6; --role-accent-strong: #63428e; --role-accent-soft: #eee8f8; }
+.role-operations-manager { --role-accent: #477db2; --role-accent-strong: #356995; --role-accent-soft: #e7f0fb; }
+.role-pod-lead { --role-accent: #c58b20; --role-accent-strong: #9e6d12; --role-accent-soft: #fff1d6; }
+.role-employee { --role-accent: #4a916c; --role-accent-strong: #357555; --role-accent-soft: #e4f3ec; }
+.role-label.role-super-admin, .role-badge.role-super-admin { background: #eee8f8; color: #66488f; }
+.role-label.role-operations-manager, .role-badge.role-operations-manager { background: #e7f0fb; color: #38638d; }
+.role-label.role-pod-lead, .role-badge.role-pod-lead { background: #fff1d6; color: #936315; }
+.role-label.role-employee, .role-badge.role-employee { background: #e4f3ec; color: #357555; }
+.app-frame.role-super-admin .brand-mark, .app-frame.role-operations-manager .brand-mark, .app-frame.role-pod-lead .brand-mark, .employee-frame.role-employee .brand-mark { background: var(--role-accent); color: #fff; box-shadow: 0 5px 18px color-mix(in srgb, var(--role-accent) 22%, transparent); }
+.app-frame.role-super-admin .brand-name span, .app-frame.role-operations-manager .brand-name span, .app-frame.role-pod-lead .brand-name span, .employee-frame.role-employee .brand-name span { color: var(--role-accent); }
+.app-frame.role-super-admin .nav-link.active, .app-frame.role-operations-manager .nav-link.active, .app-frame.role-pod-lead .nav-link.active { background: var(--role-accent); color: #fff; }
+.app-frame.role-super-admin .nav-link.active small, .app-frame.role-operations-manager .nav-link.active small, .app-frame.role-pod-lead .nav-link.active small { background: #fff; color: var(--role-accent-strong); }
+.app-frame.role-super-admin .button-primary, .app-frame.role-operations-manager .button-primary, .app-frame.role-pod-lead .button-primary, .employee-frame.role-employee .button-primary { background: var(--role-accent); color: #fff; box-shadow: 0 3px 10px color-mix(in srgb, var(--role-accent) 18%, transparent); }
+.app-frame.role-super-admin .button-primary:hover, .app-frame.role-operations-manager .button-primary:hover, .app-frame.role-pod-lead .button-primary:hover, .employee-frame.role-employee .button-primary:hover { background: var(--role-accent-strong); }
+.app-frame.role-super-admin .eyebrow, .app-frame.role-operations-manager .eyebrow, .app-frame.role-pod-lead .eyebrow, .employee-frame.role-employee .eyebrow { color: var(--role-accent-strong); }
+.employee-frame.role-employee .employee-topbar nav a.active, .employee-frame.role-employee .employee-topbar nav a:hover { background: var(--role-accent-soft); color: var(--role-accent-strong); }
 .profile-copy .role-label { width: fit-content; padding: 2px 7px; border-radius: 999px; font-weight: 650; }
 .profile-copy .role-label.role-super-admin { color: #66488f; }
 .profile-copy .role-label.role-operations-manager { color: #38638d; }
@@ -829,3 +841,4 @@ body, .app-frame, .employee-frame { background: var(--roster-paper); }
 .avatar.role-operations-manager, .top-avatar.role-operations-manager { background: #e7f0fb; color: #38638d; }
 .avatar.role-pod-lead, .top-avatar.role-pod-lead { background: #fff1d6; color: #936315; }
 .avatar.role-employee, .top-avatar.role-employee { background: #e4f3ec; color: #357555; }
+.process-rule-list{display:grid;gap:12px;margin-top:18px}.process-rule{border:1px solid var(--line,#e3e8e8);border-radius:14px;padding:14px;background:rgba(245,249,248,.65)}.process-rule-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px}.process-rule-heading label{display:flex;align-items:center;gap:10px}.process-rule-heading input{width:84px}

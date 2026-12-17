@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test": "node --experimental-default-type=module --test tests/scheduler.test.js",
     "lint": "eslint",
     "admin:create": "node scripts/create-admin.mjs",
     "data:remove-legacy-sample": "node scripts/remove-legacy-sample-data.mjs"

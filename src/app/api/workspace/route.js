@@ -26,10 +26,10 @@ function parsePayload(action, value) {
   if (action === "leave.create") return z.object({ id: z.string(), employeeId: z.string(), startDate: z.string().date(), endDate: z.string().date(), status: z.literal("Pending"), type: z.string().trim().min(1).max(80) }).parse(value);
   if (action === "conflict.report") return z.object({ id: z.string().min(1), employeeId: z.string().min(1), date: z.string().date(), detail: z.string().trim().min(5).max(500) }).parse(value);
   if (action === "conflict.resolve") return z.object({ id: z.string().min(1) }).parse(value);
-  if (action === "rule.update") return z.object({ brandId: z.string().min(1), changes: z.object({ minimumStaff: z.number().int().min(1).max(100).optional(), workingDays: z.array(z.number().int().min(0).max(6)).max(7).optional() }).refine((changes) => Object.keys(changes).length > 0) }).parse(value);
+  if (action === "rule.update") return z.object({ brandId: z.string().min(1), changes: z.object({ minimumStaff: z.number().int().min(1).max(100).optional(), workingDays: z.array(z.number().int().min(0).max(6)).max(7).optional(), processRules: z.array(z.object({ processId: z.string().min(1), workingDays: z.array(z.number().int().min(0).max(6)).max(7), minimumStaff: z.number().int().min(1).max(100) })).max(100).optional() }).refine((changes) => Object.keys(changes).length > 0) }).parse(value);
   if (action === "roster.save") return rosterSchema.parse(value);
   if (action === "audit.create") return z.object({ id: z.string(), action: z.string().trim().min(1).max(160), detail: z.string().max(500) }).parse(value);
-  if (action === "brand.create") return z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(100), initials: z.string().max(4), color: z.enum(["rose", "orange", "violet", "blue", "green", "amber", "cyan", "pink"]), podId: z.string().min(1), calendar: z.enum(["Weekdays", "No Sundays", "365 days", "Custom"]), processes: z.array(z.string().min(1)).min(1), coverage: z.number().int().min(1).max(100) }).parse(value);
+  if (action === "brand.create") return z.object({ id: z.string().min(1), name: z.string().trim().min(1).max(100), initials: z.string().max(4), color: z.enum(["rose", "orange", "violet", "blue", "green", "amber", "cyan", "pink"]), podId: z.string().optional(), podIds: z.array(z.string().min(1)).min(1).max(20), calendar: z.enum(["Weekdays", "No Sundays", "365 days", "Custom"]), processes: z.array(z.string().min(1)).min(1), coverage: z.number().int().min(1).max(100) }).parse(value);
   if (action === "availability.create") return z.object({ id: z.string(), employeeId: z.string(), date: z.string().date(), status: z.enum(["Unavailable", "Comp-off"]), note: z.string().max(300) }).parse(value);
   if (action === "holiday.create") return z.object({ id: z.string(), date: z.string().date(), name: z.string().trim().min(1).max(120), region: z.string().trim().min(1).max(100) }).parse(value);
   if (action === "pod.create") return podSchema.parse(value);
@@ -103,6 +103,14 @@ export async function POST(request) {
       const employee = workspace.data.employees.find((item) => item.id === payload.employeeId);
       if (!employee || employee.podId !== user.podId) return Response.json({ error: "Choose an employee from your assigned pod." }, { status: 403 });
     }
+    if (actionRequest.action === "rule.update" && payload.changes.processRules) {
+      const workspace = await readWorkspace();
+      const brand = workspace.data.brands.find((item) => item.id === payload.brandId);
+      const processIds = payload.changes.processRules.map((item) => item.processId);
+      if (!brand || processIds.some((processId) => !brand.processes.includes(processId)) || new Set(processIds).size !== processIds.length) {
+        return Response.json({ error: "Process rules must use unique processes assigned to this brand." }, { status: 400 });
+      }
+    }
     if (leaveRequest && payload.endDate < payload.startDate) {
       return Response.json({ error: "The leave end date must be after the start date." }, { status: 400 });
     }
@@ -116,6 +124,17 @@ export async function POST(request) {
         return Response.json({ error: "You can only update employee schedules in your pod." }, { status: 403 });
       }
     }
+    if (actionRequest.action === "roster.save") {
+      if (payload.status !== "Published") return Response.json({ error: "Draft roster changes must use the validated conflict resolution flow." }, { status: 400 });
+      const workspace = await readWorkspace();
+      const current = workspace.data.roster;
+      const entryKey = (entry) => `${entry.id}|${entry.date}|${entry.employeeId}|${entry.brandId}|${entry.processId}`;
+      const currentEntries = current.entries.map(entryKey).sort().join("\n");
+      const requestedEntries = payload.entries.map(entryKey).sort().join("\n");
+      if (payload.id !== current.id || payload.status === current.status || currentEntries !== requestedEntries) {
+        return Response.json({ error: "Publish the latest unchanged draft. Make assignment changes through conflict resolution first." }, { status: 409 });
+      }
+    }
     const result = await writeWorkspaceAction(actionRequest.action, payload, user);
     return Response.json({ ok: true, ...result });
   } catch (error) {
@@ -127,6 +146,7 @@ export async function POST(request) {
     if (error.message === "EMPLOYEE_NOT_FOUND" || error.message === "LEAVE_NOT_FOUND" || error.message === "BRAND_NOT_FOUND" || error.message === "WORKING_RULE_NOT_FOUND" || error.message === "CONFLICT_NOT_FOUND") return Response.json({ error: "The requested workspace record no longer exists." }, { status: 404 });
     if (error.message === "ROSTER_INVALID") return Response.json({ error: "This roster has unresolved hard conflicts or coverage gaps." }, { status: 409 });
     if (error.message === "ASSIGNMENT_NOT_ELIGIBLE") return Response.json({ error: "That employee is not eligible for the selected brand and process." }, { status: 400 });
+    if (error.message === "PROCESS_RULES_INVALID") return Response.json({ error: "Process scheduling rules must match the selected brand’s processes." }, { status: 400 });
     if (error.message === "WORKFORCE_REFERENCE_NOT_FOUND" || error.message === "BRAND_REFERENCE_NOT_FOUND") return Response.json({ error: "Select an existing pod and process before saving this record." }, { status: 400 });
     return Response.json({ error: error.message || "The workspace could not save that change." }, { status: 503 });
   }

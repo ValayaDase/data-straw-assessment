@@ -41,6 +41,7 @@ export const Brand = makeModel("Brand", {
   initials: String,
   color: String,
   podId: { type: String, index: true },
+  podIds: [{ type: String }],
   calendar: { type: String, required: true },
   processes: [{ type: String }],
   coverage: { type: Number, min: 1, default: 1 },
@@ -75,6 +76,11 @@ export const WorkingRule = makeModel("WorkingRule", {
   brandId: { type: String, required: true, unique: true },
   workingDays: [{ type: Number, min: 0, max: 6 }],
   minimumStaff: { type: Number, min: 1, required: true },
+  processRules: [{
+    processId: { type: String, required: true },
+    workingDays: [{ type: Number, min: 0, max: 6 }],
+    minimumStaff: { type: Number, min: 1, max: 100 },
+  }],
 });
 
 export const Availability = makeModel("Availability", {
@@ -126,10 +132,15 @@ export const SchedulingConflict = makeModel("SchedulingConflict", {
   rosterId: { type: String, required: true, index: true },
   date: { type: String, index: true },
   type: { type: String, required: true },
-  severity: { type: String, enum: ["Hard", "Soft"], default: "Hard" },
+  severity: { type: String, enum: ["Hard Constraint", "Soft Constraint", "Informational", "Hard", "Soft"], default: "Hard Constraint" },
   employeeId: String,
   brandId: String,
   processId: String,
+  relatedEntryIds: [{ type: String }],
+  resolutionStatus: { type: String, enum: ["Open", "Resolved", "Informational"], default: "Open" },
+  description: String,
+  resolutionReason: String,
+  resolvedAt: Date,
   detail: String,
   reportedBy: String,
   reportedByName: String,

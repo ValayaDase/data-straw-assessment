@@ -37,7 +37,7 @@ function parseCsv(text) {
 
 function csvEmployeeRows(text) {
   const [header = [], ...rows] = parseCsv(text);
-  const indexes = Object.fromEntries(header.map((name, index) => [name.trim().toLowerCase(), index]));
+  const indexes = Object.fromEntries(header.map((name, index) => [name.trim().replace(/^\uFEFF/, "").toLowerCase(), index]));
   const required = ["name", "email", "jobtitle", "podname", "skills"];
   const missing = required.filter((name) => indexes[name] === undefined);
   if (missing.length) throw new Error(`Missing required columns: ${missing.join(", ")}.`);
