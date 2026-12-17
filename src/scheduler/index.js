@@ -78,7 +78,7 @@ export function validateRoster(roster, data) {
 
   function addConflict(type, severity, fields = {}) {
     const relatedEntryIds = [...new Set(fields.relatedEntryIds || (fields.entry?.id ? [fields.entry.id] : []))];
-    const identity = [type, fields.date || "", fields.employeeId || fields.entry?.employeeId || "", fields.brandId || fields.entry?.brandId || "", fields.processId || fields.entry?.processId || "", relatedEntryIds.join(",")].join("|");
+    const identity = [type, fields.date || "", fields.employeeId || fields.entry?.employeeId || "", fields.brandId || fields.entry?.brandId || "", fields.processId || fields.entry?.processId || "", fields.podId || "", relatedEntryIds.join(",")].join("|");
     conflicts.push({
       id: `conflict:${identity}`,
       type,
@@ -86,6 +86,7 @@ export function validateRoster(roster, data) {
       employeeId: fields.employeeId || fields.entry?.employeeId,
       brandId: fields.brandId || fields.entry?.brandId,
       processId: fields.processId || fields.entry?.processId,
+      podId: fields.podId,
       date: fields.date || fields.entry?.date,
       description: fields.description || type,
       relatedEntryIds,
@@ -96,8 +97,16 @@ export function validateRoster(roster, data) {
   }
 
   const activeBrands = data.brands.filter((brand) => brand.active !== false);
+  const monthStart = `${roster.year}-${String(roster.month + 1).padStart(2, "0")}-01`;
+  (data.pods || []).filter((pod) => pod.active !== false).forEach((pod) => {
+    const lead = pod.leadEmployeeId
+      ? data.employees.find((person) => person.id === pod.leadEmployeeId)
+      : data.employees.find((person) => person.podId === pod.id && person.name === pod.lead);
+    if (lead && lead.status === "Active" && lead.podId === pod.id) return;
+    errors.push({ type: "Missing Pod Lead", podId: pod.id });
+    addConflict("Missing Pod Lead", "Hard Constraint", { podId: pod.id, date: monthStart, description: `${pod.name} needs an active employee from the same pod assigned as its Pod Lead.` });
+  });
   activeBrands.forEach((brand) => {
-    const monthStart = `${roster.year}-${String(roster.month + 1).padStart(2, "0")}-01`;
     if (!brand.processes?.length) {
       errors.push({ type: "Missing process requirements", brandId: brand.id });
       addConflict("Missing process requirements", "Hard Constraint", { date: monthStart, brandId: brand.id, description: `${brand.name} has no process requirements, so coverage cannot be planned.` });

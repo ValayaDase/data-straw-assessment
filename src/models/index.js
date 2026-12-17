@@ -60,6 +60,7 @@ export const Pod = makeModel("Pod", {
   id: { type: String, required: true, unique: true },
   name: { type: String, required: true, unique: true },
   lead: String,
+  leadEmployeeId: String,
   active: { type: Boolean, default: true },
 });
 
@@ -136,6 +137,7 @@ export const SchedulingConflict = makeModel("SchedulingConflict", {
   employeeId: String,
   brandId: String,
   processId: String,
+  podId: String,
   relatedEntryIds: [{ type: String }],
   resolutionStatus: { type: String, enum: ["Open", "Resolved", "Informational"], default: "Open" },
   description: String,

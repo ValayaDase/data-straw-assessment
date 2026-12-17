@@ -1,6 +1,6 @@
 ﻿name,email,jobTitle,podName,skills,brands,weeklyOff,preferredDaysOff,maxDaysPerWeek
-emp3,emp3@company.com,Operations Associate,Brand 1 Pod 1,Operations,Brand 1,0,,6
-emp4,emp4@company.com,Operations Associate,Brand 1 Pod 2,Operations,Brand 1,0,,6
-emp5,emp5@company.com,Operations Associate,Brand 1 Pod 1,Operations,Brand 1,0,,6
-emp6,emp6@company.com,Operations Associate,Brand 2 Pod 1,Operations,Brand 2,0,,6
-emp7,emp7@company.com,Operations Associate,Brand 2 Pod 2,Operations,Brand 2,0,,6
+emp1,emp1@company.com,Operations Associate,Brand 1 Pod 1,Operations,Brand 1,0,0,6
+emp2,emp2@company.com,Operations Associate,Brand 1 Pod 2,Operations,Brand 1,0,0,6
+emp3,emp3@company.com,Operations Associate,Brand 1 Pod 1,Operations,Brand 1,0,0,6
+emp4,emp4@company.com,Operations Associate,Brand 2 Pod 1,Operations,Brand 2,0,0,6
+emp5,emp5@company.com,Operations Associate,Brand 2 Pod 2,Operations,Brand 2,0,0,6

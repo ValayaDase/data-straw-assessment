@@ -143,3 +143,15 @@ test("primary conflict causes are classified for manager review", () => {
   assert.ok(types.has("Maximum workload violation"));
   assert.ok(validation.conflicts.every((item) => item.resolutionStatus === "Open" || item.resolutionStatus === "Informational"));
 });
+test("active pods require an active lead from the same pod", () => {
+  const data = makeWorkspace({ employeeCount: 1 });
+  data.employees[0].podId = "pod-1";
+  data.pods = [{ id: "pod-1", name: "Pod One", active: true }];
+  const withoutLead = generateRoster(data, 2027, 0);
+  assert.equal(withoutLead.validation.valid, false);
+  assert.ok(withoutLead.validation.conflicts.some((item) => item.type === "Missing Pod Lead" && item.podId === "pod-1"));
+
+  data.pods[0].leadEmployeeId = "e1";
+  const withLead = generateRoster(data, 2027, 0);
+  assert.equal(withLead.validation.conflicts.some((item) => item.type === "Missing Pod Lead"), false);
+});
