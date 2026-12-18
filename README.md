@@ -95,6 +95,12 @@ The AI assistant reads the signed-in user's scoped workspace from MongoDB, calls
 - `src/ai`: Gemini agent profiles and orchestration.
 - `scripts/create-admin.mjs`: secure first-admin initialization.
 
+## Product and engineering documents
+
+- [PRD.md](PRD.md): product goals, user roles, requirements, acceptance criteria, and current trade-offs.
+- [ARCHITECTURE.md](ARCHITECTURE.md): application layers, persistence model, authorization, and request flows.
+- [SCHEDULING.md](SCHEDULING.md): coverage rules, eligibility, conflict validation, leave replacement, replanning, and known limits.
+
 ## Commands
 
 - `npm run dev` starts local development.
