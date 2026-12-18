@@ -106,13 +106,13 @@ export function AppProvider({ children, user }) {
     });
   }
 
-  function generateMonthlyRoster(year, month) {
+  function generateMonthlyRoster(year, month, mode = "generate") {
     return queueOperation(async () => {
       try {
         const response = await fetch("/api/roster/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ year, month }),
+          body: JSON.stringify({ year, month, mode }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(getResponseError(result, "The roster could not be generated."));
@@ -121,6 +121,22 @@ export function AppProvider({ children, user }) {
         return result;
       } catch (error) {
         setSaveError(error.message || "The roster could not be generated.");
+        throw error;
+      }
+    });
+  }
+
+  function recalculateRosterConflicts() {
+    return queueOperation(async () => {
+      try {
+        const response = await fetch("/api/conflicts/recalculate", { method: "POST" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(getResponseError(result, "Roster conflicts could not be recalculated."));
+        setSaveError("");
+        await loadWorkspace(false);
+        return result.validation;
+      } catch (error) {
+        setSaveError(error.message || "Roster conflicts could not be recalculated.");
         throw error;
       }
     });
@@ -151,6 +167,7 @@ export function AppProvider({ children, user }) {
     publishRoster,
     addAuditLog,
     generateMonthlyRoster,
+    recalculateRosterConflicts,
   };
 
   return (

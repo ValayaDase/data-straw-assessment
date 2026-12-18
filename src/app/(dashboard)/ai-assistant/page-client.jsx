@@ -63,7 +63,7 @@ export default function AssistantPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: text,
-          conversationId,
+          ...(conversationId ? { conversationId } : {}),
         }),
       });
       const result = await response.json();

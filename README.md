@@ -51,6 +51,40 @@ The roster planner reads its employees, assignments, availability, leave, brand 
 
 The AI assistant reads the signed-in user's scoped workspace from MongoDB, calls Gemini from the server, and stores conversations in MongoDB. Its tools provide read-only roster summaries, coverage gaps, and eligible resource recommendations.
 
+## Scheduling design and trade-offs
+
+1. **How are employees, brands, processes, and pods related?**
+
+   Employees store their skills, weekly off, preferred days off, maximum work days per week, pod, and linked brands. A process is a skill such as Operations or Customer Support. A brand lists its required processes and the pods that serve it. An assignment links one employee to one brand and the processes that employee can perform there. Pods group employees and have a lead. Linking a pod to a brand makes qualified members eligible for that brand; the system creates or updates their matching process assignments.
+
+2. **How is a roster generated and checked?**
+
+   The deterministic scheduler turns each active brand's calendar and working rules into daily staffing needs for each required process. It selects active, skilled, linked employees who are not on approved leave, unavailable, on their weekly off, already assigned that day, or over their weekly work limit. It considers the least-covered needs first and spreads work by current workload. A separate validator checks the resulting draft and the server checks it again before publishing. Gemini does not assign employees or decide whether a roster is valid.
+
+3. **How do single-resource and multi-employee brands work?**
+
+   Each process has a minimum number of employees required per working day. A target of one means one eligible employee is needed for that process; a higher target requires that many different employees. A brand with Operations and Customer Support therefore has two separate staffing needs. Listing both processes does not mean one employee is needed in total. An employee can receive at most one assignment per date, even if they have both skills.
+
+4. **What if an employee who covers every process for a brand is unavailable?**
+
+   The planner looks for another linked employee with the required skill and enough schedule capacity. If a safe replacement exists, the schedule can use that employee. For a leave request, coverage is checked before approval; the Super Admin approves a covered request, after which the affected roster dates are refreshed. If no safe replacement exists, the request is declined or the roster keeps a coverage gap with its reason. The system does not assign someone who lacks the skill or is unavailable just to make the gap disappear.
+
+5. **How are conflicts and insufficient staffing handled?**
+
+   The validator reports coverage gaps, double bookings, leave and availability conflicts, weekly-off conflicts, eligibility errors, workload-limit violations, and preference warnings. Hard constraints block publishing; soft preference warnings do not. Coverage-gap descriptions identify the missing skill or linked workforce, the number of people needed, and schedule restrictions that prevent candidates from covering. A replan creates a new draft; it cannot invent employees or lower staffing targets. In the current day-based model, a double booking means more than one assignment for an employee on the same date; shift start and end times are not modeled yet.
+
+6. **What is automated, and what remains under human control?**
+
+   The application generates roster drafts, checks coverage, syncs pod-linked brand/process assignments, checks leave coverage, refreshes affected dates after relevant changes, and validates again before publishing. People remain responsible for workforce and brand setup, assigning pod leads, reviewing gaps, approving leave, and approving or publishing schedule changes. Manual roster overrides require a reason and are recorded in the audit log. Gemini can explain data and offer advice, but it cannot change assignments or override scheduling rules. This keeps deterministic rules and accountable approvals in control of staffing decisions.
+
+7. **What would change if the team and brand count doubled?**
+
+   I would first measure generation time and database query patterns, then group eligible employees by brand and process, cache date-specific availability checks during generation, and paginate large tables. Roster generation could move to a background job with progress and failure details. I would keep the same validation rules and add load tests before considering more complex infrastructure such as database sharding.
+
+8. **What would I improve with one more week?**
+
+   I would focus on schedule quality before adding features: strengthen the planner for near-capacity and multi-skill cases, add tests for leave, availability, weekly limits, and cross-brand competition, and show managers a before-and-after replacement preview with a clear reason for every unfilled shift. The current greedy planner is simple and explainable, but it may not find the best overall allocation in every complex case. A preview and stronger edge-case tests would make replans easier to trust and review.
+
 ## Project structure
 
 - `src/app`: pages, layouts, and API handlers.

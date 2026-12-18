@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { getAuthorizedUser } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { AuditLog, Availability, Employee, SchedulingConflict } from "@/models";
+import { Assignment, AuditLog, Availability, Employee, SchedulingConflict } from "@/models";
 import { readWorkspace, writeWorkspaceAction } from "@/services/workspace-service";
-import { validateRoster } from "@/scheduler";
+import { generateRoster, validateRoster } from "@/scheduler";
 
 const inputSchema = z.object({
   conflictId: z.string().optional(),
@@ -31,10 +31,13 @@ async function isEligible(workspace, employee, target, entries, targetEntryId) {
   const holiday = workspace.publicHolidays.find((item) => item.date === target.date);
   const processRule = rule?.processRules?.find((item) => item.processId === target.processId);
   if (!brand || !brand.processes.includes(target.processId) || !rule || Number.isNaN(targetDate.getTime())) return false;
+  if (!workspace.processes.some((item) => item.id === target.processId && item.active !== false)) return false;
   if (holiday && brand.calendar !== "365 days") return false;
   if (!rule.workingDays.includes(targetDate.getDay()) || (processRule && !processRule.workingDays.includes(targetDate.getDay()))) return false;
   const assignment = workspace.assignments.find((item) => item.employeeId === employee.id && item.brandId === target.brandId && item.active && item.processIds.includes(target.processId));
-  if (!assignment) return false;
+  const brandPodIds = brand.podIds?.length ? brand.podIds : brand.podId ? [brand.podId] : [];
+  const linkedToBrand = employee.brandIds?.includes(target.brandId) || brandPodIds.includes(employee.podId);
+  if (!assignment && !linkedToBrand) return false;
   const day = targetDate.getDay();
   if (employee.weeklyOff === day) return false;
   if (entries.some((item) => item.id !== targetEntryId && item.employeeId === employee.id && item.date === target.date)) return false;
@@ -55,8 +58,8 @@ export async function POST(request) {
   if (!process.env.MONGODB_URI || !process.env.AUTH_SECRET || !process.env.NEXTAUTH_URL) {
     return Response.json({ error: "Set MONGODB_URI, AUTH_SECRET, and NEXTAUTH_URL before resolving conflicts." }, { status: 503 });
   }
-  const user = await getAuthorizedUser(["Super Admin", "Operations Manager"]);
-  if (!user) return Response.json({ error: "Only an Operations Manager or Super Admin can resolve roster conflicts." }, { status: 403 });
+  const user = await getAuthorizedUser(["Operations Manager"]);
+  if (!user) return Response.json({ error: "Only an Operations Manager can approve and apply roster conflict resolutions." }, { status: 403 });
   if (!(await checkRateLimit(`conflict-resolution:${user.id}`, 30, 60))) return Response.json({ error: "Too many conflict updates. Try again shortly." }, { status: 429 });
 
   let input;
@@ -66,7 +69,7 @@ export async function POST(request) {
   try {
     const { data } = await readWorkspace();
     const roster = data.roster;
-    if (!roster.id || !roster.entries.length) return Response.json({ error: "Generate a roster before resolving conflicts." }, { status: 400 });
+    if (!roster.id || roster.status === "Not generated") return Response.json({ error: "Generate a roster before resolving conflicts." }, { status: 400 });
     const before = validateRoster(roster, data);
     const targetConflict = input.conflictId ? before.conflicts.find((item) => item.id === input.conflictId) : null;
     if (input.conflictId && !targetConflict) return Response.json({ error: "That conflict is no longer open. Refresh the page and review the latest roster." }, { status: 409 });
@@ -88,19 +91,44 @@ export async function POST(request) {
       return Response.json({ error: "This employee is not eligible on that date or would create another scheduling conflict." }, { status: 409 });
     }
 
+    const priorAssignment = data.assignments.find((item) => item.employeeId === employee.id && item.brandId === target.brandId);
+    const processIds = [...new Set([...(priorAssignment?.processIds || []), target.processId])];
+    const proposedAssignment = {
+      id: priorAssignment?.id || `assignment-${randomUUID()}`,
+      employeeId: employee.id,
+      brandId: target.brandId,
+      processIds,
+      active: true,
+    };
+    const proposedData = {
+      ...data,
+      assignments: [...data.assignments.filter((item) => item.id !== priorAssignment?.id), proposedAssignment],
+      employees: data.employees.map((item) => item.id === employee.id
+        ? { ...item, brandIds: [...new Set([...(item.brandIds || []), target.brandId])] }
+        : item),
+    };
+
     const isPublished = roster.status === "Published";
     const entryIds = new Map(isPublished ? roster.entries.map((item) => [item.id, `draft-entry-${randomUUID()}`]) : []);
     let entries;
     if (isGap) {
-      entries = roster.entries.map((item) => ({ ...item, id: entryIds.get(item.id) || item.id }));
-      entries.push({ id: `manual-${randomUUID()}`, ...target, employeeId: employee.id, source: "Manual" });
+      const approvedEntry = { id: `manual-${randomUUID()}`, ...target, employeeId: employee.id, source: "Manual" };
+      const preservedEntries = roster.entries
+        .filter((item) => item.brandId !== target.brandId)
+        .map((item) => ({ ...item, id: entryIds.get(item.id) || item.id }));
+      preservedEntries.push(approvedEntry);
+      const replanned = generateRoster(proposedData, roster.year, roster.month, {
+        preservedEntries,
+        affected: { brandIds: [target.brandId] },
+      }).roster;
+      entries = replanned.entries;
     } else {
       entries = roster.entries.map((entry) => entry.id === targetEntry.id
         ? { ...entry, id: entryIds.get(entry.id) || entry.id, employeeId: employee.id, source: "Manual" }
         : { ...entry, id: entryIds.get(entry.id) || entry.id });
     }
     const nextRoster = { ...roster, id: roster.status === "Published" ? `${roster.id}-draft` : roster.id, generatedAt: new Date().toISOString(), status: "Draft", entries };
-    const after = validateRoster(nextRoster, data);
+    const after = validateRoster(nextRoster, proposedData);
     const previousHard = new Set(before.conflicts.filter((item) => item.severity === "Hard Constraint").map(getKey));
     const introduced = after.conflicts.find((item) => item.severity === "Hard Constraint" && !previousHard.has(getKey(item)));
     if (introduced) return Response.json({ error: `This change would create a new hard conflict: ${introduced.description}` }, { status: 409 });
@@ -122,16 +150,23 @@ export async function POST(request) {
       }
     }
 
+    await Assignment.updateOne(
+      { employeeId: employee.id, brandId: target.brandId },
+      { $set: { processIds, active: true }, $setOnInsert: { id: proposedAssignment.id } },
+      { upsert: true, runValidators: true },
+    );
+    await Employee.updateOne({ id: employee.id }, { $addToSet: { brandIds: target.brandId } });
     await writeWorkspaceAction("roster.save", nextRoster, user);
-    if (targetConflict) {
+    const conflictStillOpen = targetConflict && after.conflicts.some((item) => getKey(item) === getKey(targetConflict));
+    if (targetConflict && !conflictStillOpen) {
       await SchedulingConflict.updateOne({ id: targetConflict.id }, { $set: { resolutionStatus: "Resolved", resolved: true, resolvedBy: user.name, resolutionReason: input.reason, resolvedAt: new Date() } });
     }
     await AuditLog.create({
       id: `audit-override-${randomUUID()}`,
       actorId: user.id,
       user: user.name,
-      action: "Roster conflict manually resolved",
-      detail: `${targetConflict?.type || "Roster assignment change"} · ${target.date} · ${employee.name} · Reason: ${input.reason}`,
+      action: "Roster conflict resolved with approved assignment",
+      detail: `${targetConflict?.type || "Roster assignment change"} · ${target.date} · ${employee.name} · ${target.brandId} · ${target.processId} · Reason: ${input.reason}`,
       createdAt: new Date(),
     });
     return Response.json({ ok: true, validation: after });

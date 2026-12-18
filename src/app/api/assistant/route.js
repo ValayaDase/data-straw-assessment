@@ -9,7 +9,7 @@ import { AIConversation, AIMessage } from "@/models";
 
 const inputSchema = z.object({
   message: z.string().trim().min(1).max(2000),
-  conversationId: z.string().uuid().optional(),
+  conversationId: z.preprocess((value) => value === "" ? undefined : value, z.string().uuid().optional()),
 });
 
 function configurationResponse() {

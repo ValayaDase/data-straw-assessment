@@ -38,6 +38,43 @@ function getMaxDaysPerWeek(employee) {
   return Number.isInteger(employee.maxDaysPerWeek) ? employee.maxDaysPerWeek : 5;
 }
 
+export function explainCoverageGap(data, gap, entries = [], assignedEmployeeIds = []) {
+  const brand = data.brands.find((item) => item.id === gap.brandId);
+  const process = data.processes.find((item) => item.id === gap.processId);
+  const brandName = brand?.name || "This brand";
+  const processName = process?.name || "the required process";
+  const activeEmployees = data.employees.filter((employee) => employee.status === "Active");
+  const skilled = activeEmployees.filter((employee) => employee.skills.includes(gap.processId));
+  if (skilled.length === 0) return `No active employee has the ${processName} skill in the employee records.`;
+
+  const brandPodIds = brand?.podIds?.length ? brand.podIds : brand?.podId ? [brand.podId] : [];
+  const linked = skilled.filter((employee) => employee.brandIds?.includes(gap.brandId) || brandPodIds.includes(employee.podId));
+  if (linked.length === 0) return `${skilled.length} active employee(s) have ${processName} skill, but none is assigned to ${brandName} or belongs to one of its linked pods.`;
+  if (linked.length < gap.minimumStaff) return `Only ${linked.length} active employee(s) linked to ${brandName} have ${processName} skill; the daily target is ${gap.minimumStaff}. Add qualified employees or lower an incorrect target.`;
+
+  const day = new Date(`${gap.date}T12:00:00`).getDay();
+  const alreadyAssigned = new Set(assignedEmployeeIds);
+  const bookedToday = new Set(entries.filter((entry) => entry.date === gap.date).map((entry) => entry.employeeId));
+  const blocked = { "weekly off": 0, leave: 0, unavailable: 0, "already assigned today": 0, "weekly work limit": 0 };
+  let available = 0;
+
+  for (const employee of linked) {
+    if (alreadyAssigned.has(employee.id)) continue;
+    if (employee.weeklyOff === day) { blocked["weekly off"] += 1; continue; }
+    if (getApprovedLeave(employee.id, gap.date, data.leaveRequests)) { blocked.leave += 1; continue; }
+    if (isUnavailable(employee.id, gap.date, data.availability || [])) { blocked.unavailable += 1; continue; }
+    if (bookedToday.has(employee.id)) { blocked["already assigned today"] += 1; continue; }
+    const weekKey = getWeekKey(gap.date);
+    const workedDays = new Set(entries.filter((entry) => entry.employeeId === employee.id && getWeekKey(entry.date) === weekKey).map((entry) => entry.date));
+    if (workedDays.size >= getMaxDaysPerWeek(employee)) { blocked["weekly work limit"] += 1; continue; }
+    available += 1;
+  }
+
+  const blockers = Object.entries(blocked).filter(([, count]) => count > 0).map(([reason, count]) => `${count} blocked by ${reason}`);
+  const stillNeeded = Math.max(0, gap.missing - available);
+  return `${brandName} needs ${gap.minimumStaff} ${processName} employee(s) on ${gap.date}; ${gap.assigned} are scheduled and ${gap.missing} more are needed. ${available} additional linked employee(s) meet the schedule rules${blockers.length ? `; ${blockers.join(", ")}` : ""}.${stillNeeded ? ` ${stillNeeded} position(s) remain unfilled because the available qualified workforce is insufficient.` : ""}`;
+}
+
 function canWorkOnDate(brand, rule, date, holiday, processId) {
   const dayOfWeek = date.getDay();
   if (holiday && brand.calendar !== "365 days") return false;
@@ -242,13 +279,17 @@ export function validateRoster(roster, data) {
   });
 
   const coverageNeeds = getMonthlyCoverageNeeds(data, roster.year, roster.month);
-  coverageNeeds.forEach((need) => {
+  // A new workspace has requirements but no roster to compare against yet.
+  // Do not report every planned staffing slot as a coverage gap until a draft exists.
+  if (roster.status !== "Not generated") coverageNeeds.forEach((need) => {
     const eligibleEntries = entries.filter((entry) => entry.date === need.date && entry.brandId === need.brandId && entry.processId === need.processId && !hardInvalidEntryIds.has(entry.id));
     const assigned = new Set(eligibleEntries.map((entry) => entry.employeeId)).size;
     if (assigned < need.minimumStaff) {
-      gaps.push({ ...need, assigned, missing: need.minimumStaff - assigned });
+      const missing = need.minimumStaff - assigned;
+      const explanation = explainCoverageGap(data, { ...need, assigned, missing }, entries, eligibleEntries.map((entry) => entry.employeeId));
+      gaps.push({ ...need, assigned, missing, explanation });
       const relatedEntryIds = entries.filter((entry) => entry.date === need.date && entry.brandId === need.brandId && entry.processId === need.processId).map((entry) => entry.id);
-      addConflict("Coverage gap", "Hard Constraint", { ...need, relatedEntryIds, expectedCoverage: need.minimumStaff, actualCoverage: assigned, description: `${need.minimumStaff - assigned} additional eligible team member(s) are needed to meet coverage.` });
+      addConflict("Coverage gap", "Hard Constraint", { ...need, relatedEntryIds, expectedCoverage: need.minimumStaff, actualCoverage: assigned, description: explanation });
     }
   });
 
@@ -360,19 +401,16 @@ export function findReplacementResources(data, entry, unavailableIds = []) {
       : [],
   );
   const day = entry.date ? new Date(`${entry.date}T12:00:00`).getDay() : null;
+  const brandPodIds = brand?.podIds?.length ? brand.podIds : brand?.podId ? [brand.podId] : [];
+  const candidates = data.employees.filter((employee) => {
+    const assignment = data.assignments.find((item) => item.employeeId === employee.id && item.brandId === entry.brandId && item.active);
+    const linkedToBrand = employee.brandIds?.includes(entry.brandId) || brandPodIds.includes(employee.podId);
+    const hasProcessAssignment = assignment?.processIds.includes(entry.processId);
+    return (hasProcessAssignment || (linkedToBrand && employee.skills.includes(entry.processId)))
+      && employee.id !== entry.employeeId && !unavailableIds.includes(employee.id);
+  });
 
-  return data.assignments
-    .filter((assignment) => {
-      return (
-        assignment.active &&
-        assignment.brandId === entry.brandId &&
-        brand?.processes.includes(entry.processId) &&
-        assignment.processIds.includes(entry.processId) &&
-        assignment.employeeId !== entry.employeeId &&
-        !unavailableIds.includes(assignment.employeeId)
-      );
-    })
-    .map((assignment) => data.employees.find((person) => person.id === assignment.employeeId))
+  return candidates
     .filter((employee) => employee && employee.status === "Active")
     .filter((employee) => employee.skills.includes(entry.processId))
     .filter(() => data.processes.some((item) => item.id === entry.processId && item.active !== false))
@@ -391,6 +429,32 @@ export function findReplacementResources(data, entry, unavailableIds = []) {
       return leftLoad - rightLoad || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
     })
     .slice(0, 5);
+}
+
+export function checkLeaveCoverage(data, employeeId, startDate, endDate) {
+  const affectedEntries = data.roster.entries.filter((entry) => (
+    entry.employeeId === employeeId && entry.date >= startDate && entry.date <= endDate
+  )).sort((left, right) => left.date.localeCompare(right.date));
+  const affectedIds = new Set(affectedEntries.map((entry) => entry.id));
+  const planningData = {
+    ...data,
+    roster: { ...data.roster, entries: data.roster.entries.filter((entry) => !affectedIds.has(entry.id)) },
+  };
+  const replacementPlans = affectedEntries.map((entry, index) => {
+    const employee = findReplacementResources(planningData, entry, [employeeId])[0] || null;
+    if (employee) {
+      planningData.roster.entries.push({
+        id: `leave-cover-check-${index}`,
+        date: entry.date,
+        employeeId: employee.id,
+        brandId: entry.brandId,
+        processId: entry.processId,
+      });
+    }
+    return { entry, employee };
+  });
+  const uncovered = replacementPlans.filter((plan) => !plan.employee).map((plan) => plan.entry);
+  return { covered: uncovered.length === 0, affectedEntries, replacementPlans, uncovered };
 }
 
 export function regenerateRosterPart(data, roster, affected = {}) {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getAuthorizedUser } from "@/lib/auth";
 import { readWorkspace, scopeWorkspaceData, writeWorkspaceAction } from "@/services/workspace-service";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { checkLeaveCoverage } from "@/scheduler";
 
 const rosterSchema = z.object({
   id: z.string(), year: z.number().int().min(2020).max(2100), month: z.number().int().min(0).max(11),
@@ -90,7 +91,7 @@ export async function POST(request) {
   }
 
   try {
-    const payload = parsePayload(actionRequest.action, actionRequest.payload);
+    let payload = parsePayload(actionRequest.action, actionRequest.payload);
     if (leaveRequest && payload.employeeId !== user.employeeId) {
       return Response.json({ error: "You can only request leave for your own employee account." }, { status: 403 });
     }
@@ -113,6 +114,29 @@ export async function POST(request) {
     }
     if (leaveRequest && payload.endDate < payload.startDate) {
       return Response.json({ error: "The leave end date must be after the start date." }, { status: 400 });
+    }
+    if (leaveRequest) {
+      const workspace = await readWorkspace();
+      const coverage = checkLeaveCoverage(workspace.data, payload.employeeId, payload.startDate, payload.endDate);
+      if (!coverage.covered) {
+        const firstGap = coverage.uncovered[0];
+        const brand = workspace.data.brands.find((item) => item.id === firstGap.brandId)?.name || "the assigned brand";
+        const process = workspace.data.processes.find((item) => item.id === firstGap.processId)?.name || "the assigned process";
+        const decisionReason = `Automatically declined: no safe replacement is available for ${brand} · ${process} on ${firstGap.date}.`;
+        payload = { ...payload, status: "Rejected", decisionBy: "System", decisionReason };
+      }
+    }
+    if (leaveDecision && payload.status === "Approved") {
+      const workspace = await readWorkspace();
+      const leave = workspace.data.leaveRequests.find((item) => item.id === payload.id);
+      if (!leave || leave.status !== "Pending") return Response.json({ error: "This request is no longer pending review." }, { status: 409 });
+      const coverage = checkLeaveCoverage(workspace.data, leave.employeeId, leave.startDate, leave.endDate);
+      if (!coverage.covered) {
+        const firstGap = coverage.uncovered[0];
+        const brand = workspace.data.brands.find((item) => item.id === firstGap.brandId)?.name || "the assigned brand";
+        const process = workspace.data.processes.find((item) => item.id === firstGap.processId)?.name || "the assigned process";
+        return Response.json({ error: `Cannot approve this leave yet. No safe replacement is available for ${brand} · ${process} on ${firstGap.date}.` }, { status: 409 });
+      }
     }
     if (leaveDecision && user.role === "Pod Lead") {
       return Response.json({ error: "Only a Super Admin can approve or reject leave requests." }, { status: 403 });

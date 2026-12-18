@@ -1,0 +1,16 @@
+name,email,jobTitle,podName,skills,brands,weeklyOff,preferredDaysOff,maxDaysPerWeek
+emp1,emp1@company.com,Operations Associate,,"Operations;customer support",,0,0,5
+emp2,emp2@company.com,Operations Associate,,"Operations",,0,0,5
+emp3,emp3@company.com,Customer Support Associate,,"customer support",,0,0,5
+emp4,emp4@company.com,Workforce Associate,,"Operations;customer support",,0,0,5
+emp5,emp5@company.com,Operations Associate,,"Operations",,0,0,5
+emp6,emp6@company.com,Customer Support Associate,,"customer support",,0,0,5
+emp7,emp7@company.com,Operations Associate,,"Operations;customer support",,0,0,5
+emp8,emp8@company.com,Workforce Associate,,"Operations;customer support",,0,0,5
+emp9,emp9@company.com,Operations Associate,,"Operations",,0,0,5
+emp10,emp10@company.com,Customer Support Associate,,"customer support",,0,0,5
+emp11,emp11@company.com,Workforce Associate,,"Operations;customer support",,0,0,5
+emp12,emp12@company.com,Operations Associate,,"Operations",,0,0,5
+emp13,emp13@company.com,Customer Support Associate,,"customer support",,0,0,5
+emp14,emp14@company.com,Operations Associate,,"Operations;customer support",,0,0,5
+emp15,emp15@company.com,Workforce Associate,,"Operations;customer support",,0,0,5

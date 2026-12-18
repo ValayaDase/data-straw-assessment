@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { useAppData } from "@/components/app-provider";
 import { findReplacementResources, validateRoster } from "@/scheduler";
 import { createClientId } from "@/lib/client-id";
@@ -14,8 +15,10 @@ function severityTone(severity) {
 }
 
 export default function ConflictsPage() {
-  const { data, user, generateMonthlyRoster, addAuditLog, reportConflict, resolveConflict, resolveRosterConflict, saveError } = useAppData();
+  const { data, user, generateMonthlyRoster, recalculateRosterConflicts, addAuditLog, reportConflict, resolveConflict, resolveRosterConflict, saveError } = useAppData();
   const [recalculating, setRecalculating] = useState(false);
+  const [replanning, setReplanning] = useState(false);
+  const [replanMessage, setReplanMessage] = useState("");
   const [employeeId, setEmployeeId] = useState(data.employees[0]?.id || "");
   const [date, setDate] = useState("");
   const [detail, setDetail] = useState("");
@@ -27,7 +30,8 @@ export default function ConflictsPage() {
   const [explainingId, setExplainingId] = useState("");
   const [aiError, setAiError] = useState("");
   const isPodLead = user?.role === "Pod Lead";
-  const canResolve = ["Super Admin", "Operations Manager"].includes(user?.role);
+  const canResolve = user?.role === "Operations Manager";
+  const canSeeReplan = ["Super Admin", "Operations Manager"].includes(user?.role);
   const validation = validateRoster(data.roster, data);
   const currentIds = new Set(validation.conflicts.map((item) => item.id));
   const historical = (data.schedulingConflicts || []).filter((item) => item.type !== "Team report" && item.resolutionStatus === "Resolved" && !currentIds.has(item.id));
@@ -43,12 +47,31 @@ export default function ConflictsPage() {
   async function refreshRoster() {
     setRecalculating(true);
     try {
-      const result = await generateMonthlyRoster(data.roster.year, data.roster.month);
-      await addAuditLog("Conflicts recalculated", `${result.validation.conflicts.filter((item) => item.severity === "Hard Constraint").length} hard conflicts found`);
+      const result = await recalculateRosterConflicts();
+      await addAuditLog("Conflicts recalculated", `${result.conflicts.filter((item) => item.severity === "Hard Constraint").length} hard conflicts found`);
     } catch {
       // The shared workspace notice shows the recalculation error.
     } finally {
       setRecalculating(false);
+    }
+  }
+
+  async function replanSchedule() {
+    const monthName = new Intl.DateTimeFormat("en", { month: "long" }).format(new Date(data.roster.year, data.roster.month, 1));
+    if (!window.confirm(`Approve a full ${monthName} ${data.roster.year} schedule replan for all brands? Employee assignments may change.`)) return;
+    setReplanning(true);
+    setReplanMessage("");
+    try {
+      const result = await generateMonthlyRoster(data.roster.year, data.roster.month, "replan");
+      const hardConflicts = result.validation.conflicts.filter((item) => item.severity === "Hard Constraint").length;
+      await addAuditLog("Schedule replanned by Operations Manager", `${monthName} ${data.roster.year} · ${result.roster.entries.length} assignments · ${result.validation.gaps.length} coverage gaps · ${hardConflicts} hard conflicts`);
+      setReplanMessage(result.validation.gaps.length || hardConflicts
+        ? `Schedule replanned. ${result.validation.gaps.length} coverage gaps and ${hardConflicts} hard conflicts remain; each open conflict now explains the missing skill, linked staff, daily capacity, or scheduling restriction.`
+        : `Schedule replanned for ${monthName} ${data.roster.year}. All checks passed.`);
+    } catch (error) {
+      setReplanMessage(error.message || "The schedule could not be replanned.");
+    } finally {
+      setReplanning(false);
     }
   }
 
@@ -72,13 +95,15 @@ export default function ConflictsPage() {
   async function explain(issue) {
     setAiError("");
     setExplainingId(issue.id);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
     try {
-      const response = await fetch("/api/conflicts/explain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conflictId: issue.id }) });
+      const response = await fetch("/api/conflicts/explain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conflictId: issue.id }), signal: controller.signal });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Gemini could not explain this conflict.");
       setExplanations((current) => ({ ...current, [issue.id]: result.explanation }));
-    } catch (error) { setAiError(error.message); }
-    setExplainingId("");
+    } catch (error) { setAiError(error.name === "AbortError" ? "Gemini took too long to respond. Check GEMINI_API_KEY and the server terminal, then try again." : error.message || "Gemini could not explain this conflict."); }
+    finally { window.clearTimeout(timeout); setExplainingId(""); }
   }
 
   async function closeTeamReport(id) {
@@ -86,7 +111,9 @@ export default function ConflictsPage() {
   }
 
   return <>
-    <PageHeader eyebrow="PLANNING" title="Conflicts & coverage" description={isPodLead ? "Review your pod’s conflicts and report scheduling issues." : "Filter deterministic checks, review eligible replacements, and safely resolve roster conflicts."} action={!isPodLead && <button className="button button-secondary" onClick={refreshRoster} disabled={recalculating}>{recalculating ? "Recalculating…" : "Recalculate checks"}</button>} />
+    <PageHeader eyebrow="PLANNING" title="Conflicts & coverage" description={isPodLead ? "Review your pod’s conflicts and report scheduling issues." : canResolve ? "Review blockers and replan the selected month after approval. The system reports why any gaps remain." : "Review roster conflicts and coverage. The Operations Manager approves and applies roster changes."} action={!isPodLead && <div className="conflict-actions"><button className="button button-secondary" onClick={refreshRoster} disabled={recalculating || replanning}>{recalculating ? "Recalculating…" : "Recalculate checks"}</button>{canSeeReplan&&<button className="button button-primary" onClick={replanSchedule} disabled={!canResolve || replanning || recalculating} title={canResolve?"Replan the full selected month":"Only the Operations Manager can approve a schedule replan"}><RefreshCw size={15}/>{replanning?"Replanning schedule…":"Replan schedule"}</button>}</div>} />
+
+    {replanMessage&&<p className="form-help" role="status">{replanMessage}</p>}
 
     {isPodLead ? <section className="panel form-panel"><div className="form-title"><div><strong>Report a team scheduling conflict</strong><p>Reports are visible to the Operations Manager and Super Admin.</p></div></div><form className="form-grid" onSubmit={submitReport}><label>Team member<select required value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">Choose a team member</option>{data.employees.filter((person) => person.status === "Active").map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label>Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label><label>What needs attention?<textarea required minLength={5} maxLength={500} value={detail} onChange={(event) => setDetail(event.target.value)} placeholder="Describe the schedule or coverage issue" /></label><button className="button button-primary form-submit" type="submit" disabled={submitting || !employeeId}>{submitting ? "Sending…" : "Submit conflict report"}</button></form>{saveError && <p className="login-error" role="alert">{saveError}</p>}</section> : <div className="conflict-summary"><div className="panel"><span>Hard constraints</span><strong>{validation.conflicts.filter((item) => item.severity === "Hard Constraint").length}</strong><small>Prevent roster publishing</small></div><div className="panel"><span>Soft warnings</span><strong>{validation.conflicts.filter((item) => item.severity === "Soft Constraint").length}</strong><small>Do not block publishing</small></div><div className="panel"><span>Roster status</span><StatusBadge tone={data.roster.status === "Published" ? "green" : "amber"}>{data.roster.status}</StatusBadge><small>{data.roster.entries.length} assignments checked</small></div></div>}
 
@@ -102,8 +129,8 @@ export default function ConflictsPage() {
         const suggestions = issue.severity === "Hard Constraint" ? findReplacementResources(data, target) : [];
         const status = issue.resolutionStatus || (issue.resolved ? "Resolved" : "Open");
         return <article className="conflict-item" key={issue.id}><span className={`conflict-indicator ${severityTone(issue.severity)}`}>!</span><div className="conflict-main"><div className="conflict-topline"><strong>{issue.type}</strong><div><StatusBadge tone={severityTone(issue.severity)}>{issue.severity}</StatusBadge> <StatusBadge tone={status === "Resolved" || status === "Informational" ? "green" : "amber"}>{status}</StatusBadge></div></div><p>{issue.description || issue.detail}</p><small>{issue.date || "Date not specified"}{employee ? ` · ${employee.name}` : ""}{brand ? ` · ${brand.name}` : ""}{process ? ` · ${process.name}` : ""}{pod ? ` · ${pod.name}` : ""}</small>
-          {suggestions.length > 0 && status === "Open" && canResolve && <div className="recommendation"><strong>{issue.type === "Coverage gap" ? "System recommended eligible people" : "System recommended replacements"}</strong><p>Review a recommendation and approve it to apply. The server checks the full roster again before saving.</p><div>{suggestions.map((person, index) => <span className="recommend-person" key={person.id}><Initials name={person.name} size="small" />{person.name}{index === 0 && <small>Recommended</small>}<button className="button button-secondary" onClick={() => resolve(issue, issue.type === "Coverage gap" ? undefined : entry?.id, person)} disabled={resolvingId === issue.id}>{resolvingId === issue.id ? "Applying…" : issue.type === "Coverage gap" ? "Approve and add" : "Approve and assign"}</button></span>)}</div></div>}
-          {issue.severity === "Hard Constraint" && canResolve && suggestions.length === 0 && (issue.type === "Missing Pod Lead" ? <p className="form-help">Assign an active employee from this pod under <Link className="text-link" href="/assignments">Pods & assignments</Link>.</p> : <p className="form-help">No eligible replacement is available. Review employee assignments, availability, and coverage requirements.</p>)}
+          {suggestions.length > 0 && status === "Open" && canResolve && <div className="recommendation"><strong>{issue.type === "Coverage gap" ? "System recommended eligible people" : "System recommended replacements"}</strong><p>{issue.type === "Coverage gap" ? "Approve a person and the system will add any missing brand/process assignment, replan that brand for the month, and recheck the remaining gaps." : "Review a recommendation and approve it to apply. The server checks the full roster again before saving."}</p><div>{suggestions.map((person, index) => <span className="recommend-person" key={person.id}><Initials name={person.name} size="small" />{person.name}{index === 0 && <small>Recommended</small>}<button className="button button-secondary" onClick={() => resolve(issue, issue.type === "Coverage gap" ? undefined : entry?.id, person)} disabled={resolvingId === issue.id}>{resolvingId === issue.id ? "Replanning…" : issue.type === "Coverage gap" ? "Approve and replan" : "Approve and assign"}</button></span>)}</div></div>}
+          {issue.severity === "Hard Constraint" && canResolve && suggestions.length === 0 && (issue.type === "Missing Pod Lead" ? <p className="form-help">Assign an active employee from this pod under <Link className="text-link" href="/assignments">Pods & assignments</Link>.</p> : issue.type === "Coverage gap" ? <p className="form-help">No eligible replacement suggestion is available. Use <strong>Replan schedule</strong> above; the system will explain if the required skill, linked employees, or schedule capacity is missing.</p> : <p className="form-help">No eligible replacement is available. Review employee assignments, availability, and coverage requirements.</p>)}
           <button className="button button-secondary" onClick={() => explain(issue)} disabled={explainingId === issue.id}>{explainingId === issue.id ? "Asking Gemini…" : "Explain with Gemini"}</button>{explanations[issue.id] && <p className="assistant-explanation">{explanations[issue.id]}</p>}{aiError && <p className="login-error" role="alert">{aiError}</p>}
         </div></article>;
       })}</div>}

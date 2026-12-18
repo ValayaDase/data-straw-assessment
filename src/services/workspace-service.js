@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import connectToDatabase from "@/lib/mongodb";
 import {
   Assignment, AuditLog, Availability, Brand, Employee, Leave, Pod,
-  Process, PublicHoliday, Roster, RosterEntry, SchedulingConflict, WorkingRule, AutomationJob, Notification,
+  Process, PublicHoliday, Roster, RosterEntry, SchedulingConflict, WorkingRule, AutomationJob, Notification, User,
 } from "@/models";
 import { createEmptyWorkspace } from "@/lib/workspace-defaults";
-import { generateRoster, regenerateRosterPart, validateRoster } from "@/scheduler";
+import { checkLeaveCoverage, generateRoster, regenerateRosterPart, validateRoster } from "@/scheduler";
 
 function clean(item) {
   if (!item) return item;
@@ -47,11 +48,15 @@ export function scopeWorkspaceData(data, user) {
   if (user.role === "Employee") {
     const employee = data.employees.find((item) => item.id === user.employeeId);
     if (!employee) return { ...data, employees: [], assignments: [], leaveRequests: [], availability: [], auditLogs: [], roster: { ...data.roster, entries: [], coverageNeeds: [] } };
-    const brandIds = employee.brandIds;
-    const processes = data.processes.filter((process) => employee.skills.includes(process.id));
+    const podBrandIds = data.brands
+      .filter((brand) => employee.podId && (brand.podIds?.length ? brand.podIds : [brand.podId]).includes(employee.podId))
+      .map((brand) => brand.id);
+    const brandIds = [...new Set([...(employee.brandIds || []), ...podBrandIds])];
+    const employeeSkills = employee.skills || [];
+    const processes = data.processes.filter((process) => employeeSkills.includes(process.id));
     return {
       ...data,
-      employees: [employee],
+      employees: [{ ...employee, brandIds }],
       brands: data.brands.filter((brand) => brandIds.includes(brand.id)),
       processes,
       pods: data.pods.filter((pod) => pod.id === employee.podId),
@@ -69,7 +74,7 @@ export function scopeWorkspaceData(data, user) {
   if (user.role === "Pod Lead") {
     const employees = data.employees.filter((item) => item.podId === user.podId);
     const employeeIds = employees.map((item) => item.id);
-    const brands = data.brands.filter((item) => (item.podIds || [item.podId]).includes(user.podId));
+    const brands = data.brands.filter((item) => (item.podIds?.length ? item.podIds : [item.podId]).includes(user.podId));
     const brandIds = brands.map((item) => item.id);
     const processIds = [...new Set(brands.flatMap((brand) => brand.processes))];
     return {
@@ -156,6 +161,82 @@ export async function refreshRosterAfterChange(affected) {
   }
 }
 
+export async function recalculateRosterConflicts() {
+  const workspace = await readWorkspace();
+  const roster = workspace.data.roster;
+  const validation = validateRoster(roster, workspace.data);
+  if (!roster.id) return validation;
+
+  const conflicts = validation.conflicts.map((conflict) => ({
+    ...conflict,
+    rosterId: roster.id,
+    detail: conflict.description,
+    resolved: conflict.resolutionStatus === "Informational",
+  }));
+  const conflictIds = conflicts.map((conflict) => conflict.id);
+  await SchedulingConflict.updateMany(
+    { rosterId: roster.id, type: { $ne: "Team report" }, id: { $nin: conflictIds }, resolutionStatus: { $ne: "Informational" } },
+    { $set: { resolutionStatus: "Resolved", resolved: true, resolvedAt: new Date() } },
+  );
+  for (const conflict of conflicts) await upsert(SchedulingConflict, { id: conflict.id }, conflict);
+  return validation;
+}
+
+export async function syncPodBrandAssignments(podIds = [], employeeIds = []) {
+  const uniquePodIds = [...new Set(podIds.filter(Boolean))];
+  const uniqueEmployeeIds = [...new Set(employeeIds.filter(Boolean))];
+  if (!uniquePodIds.length && !uniqueEmployeeIds.length) return { employeesUpdated: 0, assignmentsUpdated: 0 };
+
+  const [employees, brands] = await Promise.all([
+    Employee.find({ $or: [{ podId: { $in: uniquePodIds } }, { id: { $in: uniqueEmployeeIds } }], status: "Active" }).lean(),
+    uniquePodIds.length ? Brand.find({ active: { $ne: false }, $or: [{ podId: { $in: uniquePodIds } }, { podIds: { $in: uniquePodIds } }] }).lean() : [],
+  ]);
+  let assignmentsUpdated = 0;
+  let employeesUpdated = 0;
+
+  for (const employee of employees) {
+    const skills = employee.skills || [];
+    const linked = brands
+      .filter((brand) => (brand.podIds?.length ? brand.podIds : [brand.podId]).includes(employee.podId))
+      .map((brand) => ({ brand, processIds: (brand.processes || []).filter((id) => skills.includes(id)) }))
+      .filter((item) => item.processIds.length);
+    const linkedBrandIds = new Set(linked.map((item) => item.brand.id));
+    const oldPodAssignments = await Assignment.find({ employeeId: employee.id, source: "Pod" }).lean();
+
+    for (const assignment of oldPodAssignments) {
+      if (!linkedBrandIds.has(assignment.brandId)) {
+        await Assignment.deleteOne({ id: assignment.id });
+        assignmentsUpdated += 1;
+      }
+    }
+
+    for (const { brand, processIds } of linked) {
+      const current = await Assignment.findOne({ employeeId: employee.id, brandId: brand.id }).lean();
+      if (current && current.source !== "Pod") {
+        const nextProcessIds = [...new Set([...(current.processIds || []), ...processIds])];
+        if (!current.active || nextProcessIds.length !== (current.processIds || []).length) assignmentsUpdated += 1;
+        await Assignment.updateOne({ id: current.id }, { $set: { processIds: nextProcessIds, active: true } });
+      } else {
+        const result = await Assignment.updateOne(
+          { employeeId: employee.id, brandId: brand.id },
+          { $set: { processIds, active: true, source: "Pod" }, $setOnInsert: { id: `assignment-${randomUUID()}` } },
+          { upsert: true },
+        );
+        if (result.upsertedCount || result.modifiedCount) assignmentsUpdated += 1;
+      }
+    }
+
+    const employeeAssignments = await Assignment.find({ employeeId: employee.id, active: true }).select("brandId").lean();
+    const brandIds = [...new Set([...(employee.brandIds || []).filter((id) => !oldPodAssignments.some((item) => item.brandId === id && !linkedBrandIds.has(id))), ...employeeAssignments.map((item) => item.brandId)])];
+    if (brandIds.length !== (employee.brandIds || []).length || brandIds.some((id) => !(employee.brandIds || []).includes(id))) {
+      await Employee.updateOne({ id: employee.id }, { $set: { brandIds } });
+      employeesUpdated += 1;
+    }
+  }
+
+  return { employeesUpdated, assignmentsUpdated };
+}
+
 export async function writeWorkspaceAction(action, payload, user) {
   await connectToDatabase();
   let warning = "";
@@ -224,7 +305,40 @@ export async function writeWorkspaceAction(action, payload, user) {
   } else if (action === "leave.update") {
     const leave = await Leave.findOne({ id: payload.id }).lean();
     if (!leave) throw new Error("LEAVE_NOT_FOUND");
-    await Leave.updateOne({ id: payload.id }, { $set: { status: payload.status, decisionBy: user.name } }, { runValidators: true });
+    if (leave.status !== "Pending") throw new Error("LEAVE_NOT_PENDING");
+    if (payload.status === "Approved") {
+      const workspace = await readWorkspace();
+      const coverage = checkLeaveCoverage(workspace.data, leave.employeeId, leave.startDate, leave.endDate);
+      if (!coverage.covered) throw new Error("LEAVE_COVERAGE_UNAVAILABLE");
+      const plans = new Map();
+      for (const plan of coverage.replacementPlans) {
+        if (!plan.employee) continue;
+        const key = `${plan.employee.id}::${plan.entry.brandId}`;
+        if (!plans.has(key)) plans.set(key, { employee: plan.employee, brandId: plan.entry.brandId, processIds: new Set() });
+        plans.get(key).processIds.add(plan.entry.processId);
+      }
+      for (const plan of plans.values()) {
+        const current = workspace.data.assignments.find((item) => item.employeeId === plan.employee.id && item.brandId === plan.brandId);
+        const processIds = [...new Set([...(current?.processIds || []), ...plan.processIds])];
+        await upsert(Assignment, { employeeId: plan.employee.id, brandId: plan.brandId }, {
+          id: current?.id || `assignment-leave-${leave.id}-${plan.employee.id}-${plan.brandId}`,
+          employeeId: plan.employee.id,
+          brandId: plan.brandId,
+          processIds,
+          active: true,
+        });
+        await Employee.updateOne({ id: plan.employee.id }, { $addToSet: { brandIds: plan.brandId } });
+        await upsert(AuditLog, { id: `audit-leave-coverage-${leave.id}-${plan.employee.id}-${plan.brandId}` }, {
+          id: `audit-leave-coverage-${leave.id}-${plan.employee.id}-${plan.brandId}`,
+          actorId: user.id,
+          user: user.name,
+          action: "Coverage employee assigned for leave approval",
+          detail: `${plan.employee.name} · ${plan.brandId} · ${leave.startDate} to ${leave.endDate}`,
+          createdAt: new Date(),
+        });
+      }
+    }
+    await Leave.updateOne({ id: payload.id }, { $set: { status: payload.status, decisionBy: user.name, decisionReason: payload.status === "Rejected" ? "Declined by Super Admin." : "Coverage checked and approved by Super Admin." } }, { runValidators: true });
     if (leave) {
       const workspace = await readWorkspace();
       const prefix = `${workspace.data.roster.year}-${String(workspace.data.roster.month + 1).padStart(2, "0")}`;
@@ -245,16 +359,25 @@ export async function writeWorkspaceAction(action, payload, user) {
       id: `audit-${payload.id}`,
       actorId: user.id,
       user: user.name,
-      action: "Leave request submitted",
-      detail: `${payload.type} · ${payload.startDate} to ${payload.endDate}`,
+      action: payload.status === "Rejected" ? "Leave request automatically declined" : "Leave request submitted",
+      detail: `${payload.type} · ${payload.startDate} to ${payload.endDate}${payload.decisionReason ? ` · ${payload.decisionReason}` : ""}`,
     });
-    await upsert(Notification, { id: `notification-${payload.id}` }, {
-      id: `notification-${payload.id}`,
-      message: `${employee.name} requested ${payload.type.toLowerCase()} from ${payload.startDate} to ${payload.endDate}.`,
-      type: "Leave request",
-      podId: employee.podId,
-      read: false,
-    });
+    if (payload.status !== "Rejected") {
+      const superAdmins = await User.find({ role: "Super Admin", active: true }).select("id").lean();
+      for (const admin of superAdmins) {
+        await upsert(Notification, { id: `notification-${payload.id}-${admin.id}` }, {
+          id: `notification-${payload.id}-${admin.id}`,
+          userId: admin.id,
+          message: `${employee.name} requested ${payload.type.toLowerCase()} from ${payload.startDate} to ${payload.endDate}. Coverage is available for review.`,
+          type: "Leave request",
+          podId: employee.podId,
+          read: false,
+        });
+      }
+    }
+    return payload.status === "Rejected"
+      ? { persisted: true, warning: payload.decisionReason }
+      : { persisted: true };
   } else if (action === "conflict.report") {
     const employee = await Employee.findOne({ id: payload.employeeId }).lean();
     if (!employee || employee.podId !== user.podId) throw new Error("EMPLOYEE_NOT_FOUND");
@@ -336,6 +459,7 @@ export async function writeWorkspaceAction(action, payload, user) {
     await upsert(Brand, { id: payload.id }, { ...payload, podId: podIds[0], podIds, coverage: payload.coverage });
     const days = payload.calendar === "Weekdays" ? [1, 2, 3, 4, 5] : payload.calendar === "No Sundays" ? [1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5, 6];
     await upsert(WorkingRule, { brandId: payload.id }, { id: `rule-${payload.id}`, brandId: payload.id, workingDays: days, minimumStaff: payload.coverage });
+    await syncPodBrandAssignments(podIds);
   } else if (action === "availability.create") {
     if (!(await Employee.exists({ id: payload.employeeId }))) throw new Error("EMPLOYEE_NOT_FOUND");
     await upsert(Availability, { employeeId: payload.employeeId, date: payload.date }, payload);

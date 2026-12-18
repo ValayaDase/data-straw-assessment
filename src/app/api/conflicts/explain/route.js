@@ -35,11 +35,23 @@ export async function POST(request) {
       model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
       system_instruction: "Explain the provided roster conflict in plain language. You may recommend only the eligible people included in the supplied candidate list. Never claim that a conflict is resolved, never invent candidates, and never propose ignoring leave, weekly offs, eligibility, availability, or workload rules. This is read-only advice: you cannot edit or publish rosters. Keep the answer concise.",
       input: JSON.stringify({ conflict: { type: conflict.type, severity: conflict.severity, date: conflict.date, description: conflict.description || conflict.detail, employeeId: conflict.employeeId, brandId: conflict.brandId, processId: conflict.processId }, eligibleCandidates: suggestions }),
-    });
+    }, { timeout_ms: 25000, retries: 0 });
     if (!result.output_text) throw new Error("Gemini returned an empty explanation.");
     return Response.json({ explanation: result.output_text, suggestions });
   } catch (error) {
     console.error("Conflict explanation failed:", error);
-    return Response.json({ error: "Gemini could not explain this conflict. Check the server logs and try again." }, { status: 503 });
+    const status = error.status || error.httpStatus;
+    const message = status === 401 || status === 403
+      ? "Gemini rejected the configured API key. Check GEMINI_API_KEY in the server environment."
+      : status === 404
+        ? "Gemini could not find the configured model. Check GEMINI_MODEL in the server environment."
+        : status === 429
+          ? "Gemini rate limit or quota reached. Wait and try again."
+          : error.name?.toLowerCase().includes("timeout")
+            ? "Gemini timed out after 25 seconds. Try again shortly."
+            : status
+              ? `Gemini request failed with HTTP ${status}. Check the server terminal for details.`
+              : "Gemini could not explain this conflict. Check the server terminal for details.";
+    return Response.json({ error: message }, { status: 503 });
   }
 }

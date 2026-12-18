@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateRoster, regenerateRosterPart, validateRoster } from "../src/scheduler/index.js";
+import { checkLeaveCoverage, explainCoverageGap, findReplacementResources, generateRoster, regenerateRosterPart, validateRoster } from "../src/scheduler/index.js";
 
 const weekdays = [1, 2, 3, 4, 5];
 
@@ -105,6 +105,15 @@ test("insufficient staffing and invalid manual assignments block publishing", ()
   assert.ok(validation.conflicts.some((item) => item.severity === "Hard Constraint"));
 });
 
+test("does not report coverage gaps before a roster has been generated", () => {
+  const data = makeWorkspace({ employeeCount: 0 });
+  const roster = { id: null, year: 2027, month: 0, status: "Not generated", entries: [], coverageNeeds: [] };
+  const validation = validateRoster(roster, data);
+
+  assert.equal(validation.gaps.length, 0);
+  assert.ok(validation.coverageNeeds.length > 0);
+});
+
 test("partial regeneration keeps unaffected entries and respects preserved employee workload", () => {
   const data = makeWorkspace({ employeeCount: 4 });
   const original = generateRoster(data, 2027, 0).roster;
@@ -154,4 +163,49 @@ test("active pods require an active lead from the same pod", () => {
   data.pods[0].leadEmployeeId = "e1";
   const withLead = generateRoster(data, 2027, 0);
   assert.equal(withLead.validation.conflicts.some((item) => item.type === "Missing Pod Lead"), false);
+});
+
+test("coverage suggestions include skilled employees in a brand pod before assignment approval", () => {
+  const data = makeWorkspace({ employeeCount: 2, assignments: [] });
+  data.brands[0].podIds = ["pod-1"];
+  data.employees.forEach((employee) => { employee.podId = "pod-1"; });
+  data.roster = { entries: [] };
+
+  const candidates = findReplacementResources(data, {
+    date: "2027-01-04",
+    employeeId: "",
+    brandId: "b1",
+    processId: "p1",
+  });
+
+  assert.deepEqual(candidates.map((employee) => employee.id), ["e1", "e2"]);
+});
+
+test("leave coverage check allows a safe replacement and rejects an uncovered shift", () => {
+  const coveredData = makeWorkspace({ employeeCount: 2 });
+  const coveredRoster = generateRoster(coveredData, 2027, 0).roster;
+  coveredData.roster = coveredRoster;
+  const scheduledEmployee = coveredRoster.entries[0].employeeId;
+  const covered = checkLeaveCoverage(coveredData, scheduledEmployee, coveredRoster.entries[0].date, coveredRoster.entries[0].date);
+  assert.equal(covered.covered, true);
+  assert.equal(covered.affectedEntries.length, 1);
+
+  const uncoveredData = makeWorkspace({ employeeCount: 1 });
+  const uncoveredRoster = generateRoster(uncoveredData, 2027, 0).roster;
+  uncoveredData.roster = uncoveredRoster;
+  const alone = checkLeaveCoverage(uncoveredData, uncoveredRoster.entries[0].employeeId, uncoveredRoster.entries[0].date, uncoveredRoster.entries[0].date);
+  assert.equal(alone.covered, false);
+  assert.equal(alone.uncovered.length, 1);
+});
+
+test("coverage gap explanation identifies missing skills and linked workforce shortage", () => {
+  const data = makeWorkspace({ employeeCount: 2 });
+  const gap = { date: "2027-01-04", brandId: "b1", processId: "p1", minimumStaff: 3, assigned: 0, missing: 3 };
+  data.employees.forEach((employee) => { employee.skills = ["p2"]; });
+  assert.match(explainCoverageGap(data, gap), /No active employee has the .* skill/);
+
+  data.employees.forEach((employee) => { employee.skills = ["p1"]; });
+  data.brands[0].podIds = ["pod-1"];
+  data.employees.forEach((employee) => { employee.podId = "pod-1"; });
+  assert.match(explainCoverageGap(data, gap), /Only 2 active employee\(s\).*daily target is 3/);
 });

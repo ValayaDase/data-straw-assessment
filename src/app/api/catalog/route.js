@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getAuthorizedUser } from "@/lib/auth";
 import connectToDatabase from "@/lib/mongodb";
 import { Assignment, AuditLog, Brand, Employee, Pod, Process, WorkingRule } from "@/models";
+import { syncPodBrandAssignments } from "@/services/workspace-service";
 
 const requestSchema = z.object({
   type: z.enum(["brand", "process", "pod"]),
@@ -80,6 +81,11 @@ async function updateRecord(request, archive) {
     if (type === "brand" && (allowed.calendar || allowed.coverage)) {
       const days = (allowed.calendar || record.calendar) === "Weekdays" ? [1,2,3,4,5] : (allowed.calendar || record.calendar) === "No Sundays" ? [1,2,3,4,5,6] : [0,1,2,3,4,5,6];
       await WorkingRule.updateOne({ brandId: id }, { $set: { workingDays: days, minimumStaff: allowed.coverage || record.coverage } });
+    }
+    if (type === "brand") {
+      const previousPodIds = record.podIds?.length ? record.podIds : [record.podId];
+      const nextPodIds = allowed.podIds || [allowed.podId || record.podId];
+      await syncPodBrandAssignments([...new Set([...previousPodIds, ...nextPodIds])]);
     }
     await AuditLog.create({ id: `audit-catalog-${Date.now()}`, actorId: user.id, user: user.name, action: `${type} updated`, detail: record.name, createdAt: new Date() });
     return Response.json({ ok: true });

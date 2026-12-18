@@ -40,6 +40,7 @@ export default function DashboardPage() {
       ? "Daily operations: manage employees, assignments, availability, and roster plans."
       : `Team view: workforce and schedules for ${data.pods[0]?.name || "your pod"}.`;
   const canGenerateRoster = ["Super Admin", "Operations Manager"].includes(user.role);
+  const isPodLead = user.role === "Pod Lead";
 
   async function makeRoster() {
     const now = new Date();
@@ -85,7 +86,7 @@ export default function DashboardPage() {
 
       <div className="dashboard-grid">
         <section className="panel coverage-panel">
-          <SectionHeading title="Coverage overview" detail="Staffing across your active brands" action={<Link href="/analytics" className="text-link">View analytics <ArrowRight size={14} /></Link>} />
+          <SectionHeading title={isPodLead ? "Team coverage" : "Coverage overview"} detail={isPodLead ? "Coverage across brands linked to your pod" : "Staffing across your active brands"} action={<Link href={isPodLead ? "/roster" : "/analytics"} className="text-link">{isPodLead ? "View team roster" : "View analytics"} <ArrowRight size={14} /></Link>} />
           <div className="coverage-summary">
             <div className="coverage-number"><strong>{coveragePercent === null ? "—" : `${coveragePercent}%`}</strong><span>overall coverage</span></div>
             <div className="coverage-legend"><span><i className="legend-dot covered" />Covered</span><span><i className="legend-dot gap" />Needs attention</span></div>
@@ -115,7 +116,7 @@ export default function DashboardPage() {
         </section>
 
         <section className="panel workload-panel">
-          <SectionHeading title="Brand workload" detail="Coverage by active brand" action={<Link href="/brands" className="text-link">All brands <ArrowRight size={14} /></Link>} />
+          <SectionHeading title={isPodLead ? "Pod workload" : "Brand workload"} detail={isPodLead ? "Work assigned to your team" : "Coverage by active brand"} action={<Link href={isPodLead ? "/assignments" : "/brands"} className="text-link">{isPodLead ? "Team assignments" : "All brands"} <ArrowRight size={14} /></Link>} />
           <div className="workload-table">
             <div className="workload-header"><span>Brand</span><span>Processes</span><span>Team</span><span>Coverage</span></div>
             {data.brands.slice(0, 5).map((brand) => {
@@ -127,7 +128,7 @@ export default function DashboardPage() {
                 <div className="workload-row" key={brand.id}>
                   <div className="brand-cell"><span className={`brand-logo brand-${brand.color}`}>{brand.initials}</span><strong>{brand.name}</strong></div>
                   <span className="muted-cell">{brand.processes.length} processes</span>
-                  <span className="mini-avatars">{data.employees.filter((person) => person.brandIds.includes(brand.id)).slice(0, 3).map((person) => <Initials key={person.id} name={person.name} color={brand.color} size="small" />)}</span>
+                  <span className="mini-avatars">{data.employees.filter((person) => (person.brandIds || []).includes(brand.id)).slice(0, 3).map((person) => <Initials key={person.id} name={person.name} color={brand.color} size="small" />)}</span>
                   <span className="coverage-cell"><i><b style={{ width: `${ratio || 0}%` }} /></i><small>{ratio === null ? "—" : `${ratio}%`}</small></span>
                 </div>
               );
@@ -160,8 +161,8 @@ export default function DashboardPage() {
 
       <div className="bottom-callout">
         <div className="callout-icon"><Bot size={19} /></div>
-        <div><strong>Let AI help you plan</strong><p>Ask for coverage suggestions, find a backup, or review a scheduling change.</p></div>
-        <Link className="button button-dark" href="/ai-assistant">Talk to your assistant <ArrowRight size={15} /></Link>
+        <div><strong>{isPodLead ? "Keep your team schedule on track" : "Let AI help you plan"}</strong><p>{isPodLead ? "Review coverage or report a scheduling issue to Operations." : "Ask for coverage suggestions, find a backup, or review a scheduling change."}</p></div>
+        <Link className="button button-dark" href={isPodLead ? "/conflicts" : "/ai-assistant"}>{isPodLead ? "Review team conflicts" : "Talk to your assistant"} <ArrowRight size={15} /></Link>
       </div>
     </>
   );

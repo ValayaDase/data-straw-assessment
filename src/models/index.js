@@ -69,6 +69,7 @@ export const Assignment = makeModel("Assignment", {
   employeeId: { type: String, required: true, index: true },
   brandId: { type: String, required: true, index: true },
   processIds: [{ type: String }],
+  source: { type: String, enum: ["Manual", "Pod"], default: "Manual" },
   active: { type: Boolean, default: true },
 }, [[{ employeeId: 1, brandId: 1 }, { unique: true }]]);
 
@@ -100,6 +101,7 @@ export const Leave = makeModel("Leave", {
   status: { type: String, enum: ["Pending", "Approved", "Rejected"], default: "Pending" },
   type: { type: String, required: true },
   decisionBy: String,
+  decisionReason: String,
 }, [[{ employeeId: 1, startDate: 1, endDate: 1 }, {}]]);
 
 export const PublicHoliday = makeModel("PublicHoliday", {

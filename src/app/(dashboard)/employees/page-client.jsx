@@ -10,7 +10,7 @@ const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 const templateHeader = "name,email,jobTitle,podName,skills,brands,weeklyOff,preferredDaysOff,maxDaysPerWeek";
 
 function splitList(value) {
-  return String(value || "").split("|").map((item) => item.trim()).filter(Boolean);
+  return String(value || "").split(/[|;,\n]+/).map((item) => item.trim()).filter(Boolean);
 }
 
 function parseCsv(text) {
@@ -38,17 +38,19 @@ function parseCsv(text) {
 function csvEmployeeRows(text) {
   const [header = [], ...rows] = parseCsv(text);
   const indexes = Object.fromEntries(header.map((name, index) => [name.trim().replace(/^\uFEFF/, "").toLowerCase(), index]));
-  const required = ["name", "email", "jobtitle", "podname", "skills"];
+  const required = ["name", "email", "jobtitle"];
   const missing = required.filter((name) => indexes[name] === undefined);
+  const skillColumns = Object.keys(indexes).filter((name) => /^skills?[\s_-]*\d+$/.test(name));
   if (missing.length) throw new Error(`Missing required columns: ${missing.join(", ")}.`);
   return rows.map((row) => {
     const get = (key) => row[indexes[key]] || "";
+    const employeeSkills = [...splitList(get("skills")), ...skillColumns.flatMap((key) => splitList(get(key)))];
     return {
       name: get("name"),
       email: get("email"),
       jobTitle: get("jobtitle"),
       podName: get("podname"),
-      skills: splitList(get("skills")),
+      skills: [...new Set(employeeSkills)],
       brands: splitList(get("brands")),
       weeklyOff: Number(get("weeklyoff") || 0),
       preferredDaysOff: splitList(get("preferreddaysoff")).map(Number),
@@ -70,8 +72,8 @@ function emptyEditForm(person) {
   return {
     email: person.email,
     role: person.role,
-    podId: person.podId,
-    skills: [...person.skills],
+    podId: person.podId || "",
+    skills: [...(person.skills || [])],
     brandIds: [...(person.brandIds || [])],
     status: person.status,
     weeklyOff: person.weeklyOff,
@@ -89,7 +91,7 @@ export default function EmployeesPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("");
-  const [podId, setPodId] = useState(data.pods[0]?.id || "");
+  const [podId, setPodId] = useState("");
   const [skills, setSkills] = useState([]);
   const [brandIds, setBrandIds] = useState([]);
   const [weeklyOff, setWeeklyOff] = useState(0);
@@ -121,7 +123,7 @@ export default function EmployeesPage() {
   }, [canManageEmployees]);
 
   function resetForm() {
-    setName(""); setEmail(""); setRole(""); setPodId(data.pods[0]?.id || "");
+    setName(""); setEmail(""); setRole(""); setPodId("");
     setSkills([]); setBrandIds([]); setWeeklyOff(0); setPreferredDaysOff([]); setMaxDaysPerWeek(5);
   }
 
@@ -251,25 +253,25 @@ export default function EmployeesPage() {
     {credentials.length > 0 && <section className="panel credential-panel"><div><strong>Employee login created</strong><p>Copy these temporary passwords now. They are shown only in this screen and are not emailed.</p></div><div className="credential-list">{credentials.map((item) => <div key={item.id}><strong>{item.name}</strong><span>{item.email}</span><code>{item.temporaryPassword}</code></div>)}</div></section>}
     {importErrors.length > 0 && <section className="panel import-errors"><strong>Some rows need attention</strong>{importErrors.map((item) => <p key={`${item.row}-${item.name}`}>Row {item.row + 1} · {item.name}: {item.error}</p>)}</section>}
     {canManageEmployees && showForm && <form className="panel form-panel employee-create-panel" onSubmit={createEmployee}>
-      <div className="form-title"><UserRoundPlus size={18} /><div><strong>Add an employee and login</strong><p>Saving creates the employee record and employee login together.</p></div></div>
+      <div className="form-title"><UserRoundPlus size={18} /><div><strong>Add an employee and login</strong><p>Pod, brands, and skills can stay blank. Operations can assign the employee later.</p></div></div>
       <div className="form-grid">
         <label>Full name<input required minLength={2} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Anika Shah" /></label>
         <label>Work email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /></label>
         <label>Job title<input required value={role} onChange={(event) => setRole(event.target.value)} placeholder="e.g. Operations Associate" /></label>
-        {user.role === "Pod Lead" ? <label>Your pod<input disabled value={data.pods[0]?.name || "Pod not linked"} /></label> : <label>Pod<select required value={podId} onChange={(event) => setPodId(event.target.value)}><option value="">Choose a pod</option>{data.pods.map((pod) => <option key={pod.id} value={pod.id}>{pod.name}</option>)}</select></label>}
-        <fieldset className="process-choice"><legend>Skills</legend>{data.processes.map((process) => <label key={process.id}><input type="checkbox" checked={skills.includes(process.id)} onChange={() => toggleValue(process.id, skills, setSkills)} />{process.name}</label>)}{data.processes.length === 0 && <small>Create a process first.</small>}</fieldset>
+        {user.role === "Pod Lead" ? <label>Your pod<input disabled value={data.pods[0]?.name || "Pod not linked"} /></label> : <label>Pod<select value={podId} onChange={(event) => setPodId(event.target.value)}><option value="">Unassigned for now</option>{data.pods.map((pod) => <option key={pod.id} value={pod.id}>{pod.name}</option>)}</select></label>}
+        <fieldset className="process-choice"><legend>Skills</legend>{data.processes.map((process) => <label key={process.id}><input type="checkbox" checked={skills.includes(process.id)} onChange={() => toggleValue(process.id, skills, setSkills)} />{process.name}</label>)}{data.processes.length === 0 && <small>Create a process first, or leave skills blank for now.</small>}{data.processes.length > 0 && skills.length === 0 && <small>Leave blank until Operations assigns skills.</small>}</fieldset>
         {user.role !== "Pod Lead" && <fieldset className="process-choice"><legend>Brands (optional)</legend>{data.brands.map((brand) => <label key={brand.id}><input type="checkbox" checked={brandIds.includes(brand.id)} onChange={() => toggleValue(brand.id, brandIds, setBrandIds)} />{brand.name}</label>)}{data.brands.length === 0 && <small>Create a brand first.</small>}</fieldset>}
         <label>Weekly day off<select value={weeklyOff} onChange={(event) => setWeeklyOff(event.target.value)}>{days.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
         <label>Preferred days off<select multiple value={preferredDaysOff.map(String)} onChange={(event) => setPreferredDaysOff([...event.target.selectedOptions].map((option) => Number(option.value)))}>{days.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
         <label>Maximum work days per week<input type="number" min="1" max="7" value={maxDaysPerWeek} onChange={(event) => setMaxDaysPerWeek(event.target.value)} /></label>
-        <button className="button button-primary form-submit" type="submit" disabled={busy || !podId || skills.length === 0}>{busy ? "Saving…" : "Save employee & create login"}</button>
+        <button className="button button-primary form-submit" type="submit" disabled={busy}>{busy ? "Saving…" : "Save employee & create login"}</button>
       </div>
       <p className="generated-password-note">Temporary password is generated as <code>name@company{new Date().getFullYear()}</code>. Copy it from the confirmation after saving.</p>
     </form>}
     {canManageEmployees && <section className="panel employee-import-guide">
       <div><FileSpreadsheet size={18} /><span><strong>Bulk add from Excel</strong><small>Use the template, fill one employee per row, then export it as CSV UTF-8.</small></span><button className="button button-secondary" type="button" onClick={saveTemplate}><Download size={14} /> Download template</button></div>
-      <p><b>Required columns:</b> name, email, jobTitle, podName, skills. Optional: brands, weeklyOff, preferredDaysOff, maxDaysPerWeek.</p>
-      <p>{user.role === "Pod Lead" ? "Your pod is applied automatically. Leave brands empty; only a Super Admin can assign brands. Use existing process names for skills." : "For skills and brands, use their exact names separated by |. Days use numbers 0–6 (Sunday–Saturday). Each imported employee gets a login and generated temporary password."}</p>
+      <p><b>Required columns:</b> name, email, jobTitle. Optional: podName, skills (or skill1, skill2), brands, weeklyOff, preferredDaysOff, maxDaysPerWeek. Optional cells can stay empty.</p>
+      <p>{user.role === "Pod Lead" ? "Your pod is applied automatically. Leave skills and brands empty for the Operations Manager to assign later." : "Use exact existing process and brand names. Add multiple skills in the skills cell separated by |, ;, or commas (quote comma-separated CSV cells), or use skill1, skill2, etc. columns. Pod, skills, and brands can be blank; Operations Manager can assign them later. Days use numbers 0–6 (Sunday–Saturday). Each imported employee gets a login and generated temporary password."}</p>
     </section>}
     <section className="panel table-panel">
       <div className="table-toolbar">
@@ -283,7 +285,7 @@ export default function EmployeesPage() {
           return <tr key={person.id}>
             <td><div className="employee-cell"><Initials name={person.name} color="plum" /><span><strong>{person.name}</strong><small>{person.email}</small></span></div></td>
             <td>{person.role}</td><td>{pod?.name || "Unassigned"}</td>
-            <td><div className="tag-list">{person.skills.map((skill) => <span className="soft-tag" key={skill}>{data.processes.find((item) => item.id === skill)?.shortName || skill}</span>)}</div></td>
+            <td><div className="tag-list">{(person.skills || []).map((skill) => <span className="soft-tag" key={skill}>{data.processes.find((item) => item.id === skill)?.shortName || skill}</span>)}{!(person.skills || []).length && <span className="muted-cell">Skills not assigned</span>}</div></td>
             <td>{(person.brandIds || []).map((id) => data.brands.find((brand) => brand.id === id)?.name).filter(Boolean).join(", ") || "—"}</td>
             <td><StatusBadge tone={person.status === "Active" ? "green" : "amber"}>{person.status}</StatusBadge></td>
             <td>{canManageEmployees && <div className="employee-row-actions">{linkedEmployeeIds && !linkedEmployeeIds.includes(person.id) && <button className="button button-secondary employee-edit-button" disabled={busy} onClick={() => createLoginForEmployee(person)}><UserRoundPlus size={14} /> Create login</button>}<button className="button button-secondary employee-edit-button" onClick={() => { setEditPerson(person); setEditForm(emptyEditForm(person)); setEditError(""); }}><Pencil size={14} /> Edit</button><button className="button button-secondary employee-edit-button" disabled={busy} onClick={() => removeEmployee(person)}><UserRoundMinus size={14} /> Remove</button></div>}</td>
@@ -299,7 +301,8 @@ export default function EmployeesPage() {
         <label>Full name<input disabled value={editPerson.name} /></label>
         {user.role !== "Pod Lead" && <label>Work email<input required type="email" value={editForm.email} onChange={(event) => setEditForm({ ...editForm, email: event.target.value })} /></label>}
         <label>Job title<input required value={editForm.role} onChange={(event) => setEditForm({ ...editForm, role: event.target.value })} /></label>
-        {user.role !== "Pod Lead" && <label>Pod<select value={editForm.podId} onChange={(event) => setEditForm({ ...editForm, podId: event.target.value })}>{data.pods.map((pod) => <option key={pod.id} value={pod.id}>{pod.name}</option>)}</select></label>}
+        {user.role !== "Pod Lead" && <label>Pod<select value={editForm.podId || ""} onChange={(event) => setEditForm({ ...editForm, podId: event.target.value })}><option value="">Unassigned</option>{data.pods.map((pod) => <option key={pod.id} value={pod.id}>{pod.name}</option>)}</select></label>}
+        {data.processes.length === 0 && <p className="form-help">No process skills are configured yet. Skills can be added later after the Super Admin creates processes.</p>}
         <fieldset className="process-choice"><legend>Skills</legend>{data.processes.map((process) => <label key={process.id}><input type="checkbox" checked={editForm.skills.includes(process.id)} onChange={() => setEditForm({ ...editForm, skills: editForm.skills.includes(process.id) ? editForm.skills.filter((id) => id !== process.id) : [...editForm.skills, process.id] })} />{process.name}</label>)}</fieldset>
         {user.role !== "Pod Lead" && <fieldset className="process-choice"><legend>Brands</legend>{data.brands.map((brand) => <label key={brand.id}><input type="checkbox" checked={editForm.brandIds.includes(brand.id)} onChange={() => setEditForm({ ...editForm, brandIds: editForm.brandIds.includes(brand.id) ? editForm.brandIds.filter((id) => id !== brand.id) : [...editForm.brandIds, brand.id] })} />{brand.name}</label>)}</fieldset>}
         <label>Status<select value={editForm.status} onChange={(event) => setEditForm({ ...editForm, status: event.target.value })}><option>Active</option><option>On leave</option><option>Inactive</option></select></label>
